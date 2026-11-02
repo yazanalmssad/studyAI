@@ -1,0 +1,31 @@
+# Python / FastAPI
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# React / TypeScript
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+
+# API-Schlüssel und Zugangsdaten
+.env
+.env.*
+!.env.example
+
+# Hochgeladene PDFs
+uploads/
+backend/uploads/
+
+# Datenbanken und Logs
+*.db
+*.sqlite3
+*.log
+
+# Betriebssystem und Editor
+.DS_Store
+Thumbs.db
+.idea/
