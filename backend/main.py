@@ -1,6 +1,7 @@
 from fastapi import FastAPI
 from pydantic import BaseModel
 from fastapi.middleware.cors import CORSMiddleware
+from app.routers.subjects import router as subjects_router
 
 app = FastAPI()
 app.add_middleware(
@@ -11,6 +12,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+app.include_router(subjects_router)
 
 class QuestionRequest(BaseModel):
     question: str
