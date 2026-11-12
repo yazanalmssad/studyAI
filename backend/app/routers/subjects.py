@@ -1,7 +1,9 @@
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
-
+from pathlib import Path
+from sqlalchemy import select
+from app.models.document import Document
 from app.database import get_db
 from app.models.subject import Subject
 from app.models.user import User
@@ -48,30 +50,60 @@ def get_subjects(db: Session = Depends(get_db)):
     return subjects
 
 
+
 @router.delete("/{subject_id}", status_code=204)
 def delete_subject(
     subject_id: int,
     db: Session = Depends(get_db)
 ):
-    # Das Fach anhand seiner ID aus der Datenbank laden.
+    # Studienfach anhand seiner ID suchen.
     subject = db.get(Subject, subject_id)
 
-    # Prüfen, ob das Fach existiert und unserem Testbenutzer gehört.
-    # Benutzer-ID 1 wird später durch den angemeldeten Benutzer ersetzt.
+    # Prüfen, ob das Fach unserem Testbenutzer gehört.
+    # Später ersetzen wir die feste ID durch die Anmeldung.
     if subject is None or subject.user_id != 1:
         raise HTTPException(
             status_code=404,
             detail="Studienfach nicht gefunden"
         )
 
-    # Das gefundene Fach aus der Datenbank entfernen.
-    db.delete(subject)
+    # Alle PDF-Dokumente des Studienfachs abrufen.
+    documents = db.scalars(
+        select(Document).where(
+            Document.subject_id == subject_id
+        )
+    ).all()
 
-    # Änderung dauerhaft in PostgreSQL speichern.
-    db.commit()
+    # Speicherorte der PDFs merken.
+    file_paths = [
+        Path(document.file_path)
+        for document in documents
+    ]
 
-    # HTTP 204 bedeutet: Erfolgreich gelöscht, keine Antwortdaten.
+    try:
+        # Zuerst alle zugehörigen Dokumenteinträge löschen.
+        for document in documents:
+            db.delete(document)
+
+        # Anschließend das Studienfach löschen.
+        db.delete(subject)
+
+        # Alle Datenbankänderungen gemeinsam speichern.
+        db.commit()
+
+    except Exception:
+        # Bei einem Datenbankfehler Änderungen zurücksetzen.
+        db.rollback()
+        raise
+
+    # Nach erfolgreicher Datenbankänderung
+    # die PDF-Dateien aus dem lokalen Speicher entfernen.
+    for file_path in file_paths:
+        file_path.unlink(missing_ok=True)
+
+    # Erfolgreich gelöscht: HTTP 204.
     return None
+
 
 
 @router.put("/{subject_id}", response_model=SubjectResponse)

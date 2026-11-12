@@ -2,8 +2,12 @@ from fastapi import FastAPI
 from pydantic import BaseModel
 from fastapi.middleware.cors import CORSMiddleware
 from app.routers.subjects import router as subjects_router
+from app.routers.documents import router as documents_router
 
 app = FastAPI()
+
+# Erlaubt unserem React-Frontend den Zugriff auf die API.
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:5174"],
@@ -12,7 +16,11 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+# REST-Endpunkte für die Fächerverwaltung.
 app.include_router(subjects_router)
+
+# REST-Endpunkte für den PDF-Upload registrieren.
+app.include_router(documents_router)
 
 class QuestionRequest(BaseModel):
     question: str
