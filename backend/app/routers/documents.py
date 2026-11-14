@@ -10,8 +10,15 @@ from app.models.document import Document
 from app.models.subject import Subject
 from app.schemas.document import DocumentResponse
 from sqlalchemy import select
+from app.core.dependencies import get_current_user
+from app.models.user import User
 
-router = APIRouter(prefix="/api/documents", tags=["Documents"])
+# Alle Dokumenten-Endpunkte benötigen einen gültigen JWT.
+router = APIRouter(
+    prefix="/api/documents",
+    tags=["Documents"],
+    dependencies=[Depends(get_current_user)]
+)
 
 # Upload-Ordner unabhängig vom aktuellen Terminalverzeichnis bestimmen.
 UPLOAD_DIR = Path(__file__).resolve().parents[2] / "uploads"
@@ -25,13 +32,14 @@ MAX_FILE_SIZE = 20 * 1024 * 1024
 def upload_document(
     subject_id: int,
     file: UploadFile = File(...),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
 ):
     # Prüfen, ob das ausgewählte Studienfach existiert
     # und unserem vorläufigen Testbenutzer gehört.
     subject = db.get(Subject, subject_id)
 
-    if subject is None or subject.user_id != 1:
+    if subject is None or subject.user_id != current_user.id:
         raise HTTPException(
             status_code=404,
             detail="Studienfach nicht gefunden"
@@ -104,13 +112,14 @@ def upload_document(
 )
 def get_documents(
     subject_id: int,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
 ):
     # Prüfen, ob das Studienfach existiert und
     # unserem vorläufigen Testbenutzer gehört.
     subject = db.get(Subject, subject_id)
 
-    if subject is None or subject.user_id != 1:
+    if subject is None or subject.user_id != current_user.id:
         raise HTTPException(
             status_code=404,
             detail="Studienfach nicht gefunden"
@@ -133,7 +142,8 @@ def get_documents(
 @router.delete("/{document_id}", status_code=204)
 def delete_document(
     document_id: int,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
 ):
     # Das Dokument anhand seiner ID aus PostgreSQL laden.
     document = db.get(Document, document_id)
@@ -148,7 +158,7 @@ def delete_document(
     # Später ersetzen wir die feste Benutzer-ID durch den Login.
     subject = db.get(Subject, document.subject_id)
 
-    if subject is None or subject.user_id != 1:
+    if subject is None or subject.user_id != current_user.id:
         raise HTTPException(
             status_code=404,
             detail="Dokument nicht gefunden"

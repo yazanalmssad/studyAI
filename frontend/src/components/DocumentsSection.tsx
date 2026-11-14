@@ -10,10 +10,12 @@ import {
 // Die Komponente erhält die ID des ausgewählten Studienfachs.
 interface DocumentsSectionProps {
   subjectId: number;
+  token: string;
 }
 
 export default function DocumentsSection({
   subjectId,
+  token,
 }: DocumentsSectionProps) {
   // Dokumentliste des ausgewählten Studienfachs.
   const [documents, setDocuments] = useState<StudyDocument[]>([]);
@@ -34,7 +36,7 @@ export default function DocumentsSection({
     setError("");
     setSelectedFile(null);
 
-    getDocuments(subjectId)
+    getDocuments(subjectId, token)
       .then((data) => {
         if (active) setDocuments(data);
       })
@@ -63,6 +65,8 @@ export default function DocumentsSection({
   // PDF hochladen und danach die Dokumentliste aktualisieren.
   async function handleUpload(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    // Formularreferenz vor den asynchronen API-Aufrufen speichern.
+    const form = event.currentTarget;
 
     if (!selectedFile || uploading) return;
 
@@ -70,15 +74,15 @@ export default function DocumentsSection({
       setUploading(true);
       setError("");
 
-      await uploadDocument(subjectId, selectedFile);
+      await uploadDocument(subjectId, selectedFile, token);
 
       // Die aktualisierte Dokumentliste vom Backend laden.
-      const updatedDocuments = await getDocuments(subjectId);
+      const updatedDocuments = await getDocuments(subjectId, token);
       setDocuments(updatedDocuments);
       setSelectedFile(null);
 
       // Dateiauswahl zurücksetzen.
-      event.currentTarget.reset();
+      form.reset();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Upload fehlgeschlagen.");
     } finally {
@@ -97,7 +101,7 @@ export default function DocumentsSection({
     try {
       setError("");
 
-      await deleteDocument(document.id);
+      await deleteDocument(document.id, token);
 
       // Gelöschtes Dokument aus der angezeigten Liste entfernen.
       setDocuments((current) =>

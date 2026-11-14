@@ -12,7 +12,13 @@ import {
 // Komponente für den PDF-Upload und die Dokumentverwaltung.
 import DocumentsSection from "../components/DocumentsSection";
 
-export default function SubjectsPage() {
+// Die Fächerverwaltung erhält den JWT des angemeldeten Benutzers.
+interface SubjectsPageProps {
+  token: string;
+}
+
+// Token aus der App-Komponente entgegennehmen.
+export default function SubjectsPage({ token }: SubjectsPageProps) {
   // Alle Studienfächer des aktuellen Testbenutzers.
   const [subjects, setSubjects] = useState<Subject[]>([]);
 
@@ -35,7 +41,7 @@ export default function SubjectsPage() {
     try {
       setError("");
 
-      const data = await getSubjects();
+      const data = await getSubjects(token);
 
       // Die Fachliste mit den aktuellen Daten aktualisieren.
       setSubjects(data);
@@ -67,7 +73,7 @@ export default function SubjectsPage() {
       setError("");
 
       // Studienfach über die REST-API erstellen.
-      await createSubject(name);
+      await createSubject(name, token);
 
       // Eingabefeld leeren.
       setNewName("");
@@ -98,7 +104,7 @@ export default function SubjectsPage() {
       setError("");
 
       // Neuen Namen in PostgreSQL speichern.
-      await updateSubject(subject.id, name);
+      await updateSubject(subject.id, name, token);
 
       // Fachliste aktualisieren.
       await loadSubjects();
@@ -122,7 +128,7 @@ export default function SubjectsPage() {
       setError("");
 
       // Studienfach und seine Dokumente im Backend löschen.
-      await deleteSubject(subject.id);
+      await deleteSubject(subject.id, token);
 
       // Geöffnete PDF-Verwaltung schließen, falls dieses Fach gelöscht wurde.
       if (selectedSubjectId === subject.id) {
@@ -271,6 +277,7 @@ export default function SubjectsPage() {
                 <DocumentsSection
                   key={subject.id}
                   subjectId={subject.id}
+                  token={token}
                 />
               )}
             </li>
