@@ -3,6 +3,8 @@ from pydantic import BaseModel
 from fastapi.middleware.cors import CORSMiddleware
 from app.routers.subjects import router as subjects_router
 from app.routers.documents import router as documents_router
+# Router für die Registrierung und spätere Anmeldung.
+from app.routers.auth import router as auth_router
 
 app = FastAPI()
 
@@ -21,6 +23,9 @@ app.include_router(subjects_router)
 
 # REST-Endpunkte für den PDF-Upload registrieren.
 app.include_router(documents_router)
+
+# Endpunkte für die Benutzerverwaltung registrieren.
+app.include_router(auth_router)
 
 class QuestionRequest(BaseModel):
     question: str
