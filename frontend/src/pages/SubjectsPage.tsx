@@ -1,289 +1,401 @@
-
+import {
+  BookOpen,
+  ChevronDown,
+  ChevronUp,
+  FileText,
+  FolderOpen,
+  LayoutDashboard,
+  Loader2,
+  Pencil,
+  Plus,
+  Sparkles,
+  Trash2,
+} from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 
+import DocumentsSection from "@/components/DocumentsSection";
 import {
-  getSubjects,
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { buttonVariants } from "@/components/ui/button-variants";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent } from "@/components/ui/card";
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { cn } from "@/lib/utils";
+import {
   createSubject,
-  updateSubject,
   deleteSubject,
+  getSubjects,
+  updateSubject,
   type Subject,
-} from "../services/api";
+} from "@/services/api";
 
-// Komponente für den PDF-Upload und die Dokumentverwaltung.
-import DocumentsSection from "../components/DocumentsSection";
-
-// Die Fächerverwaltung erhält den JWT des angemeldeten Benutzers.
 interface SubjectsPageProps {
   token: string;
 }
 
-// Token aus der App-Komponente entgegennehmen.
 export default function SubjectsPage({ token }: SubjectsPageProps) {
-  // Alle Studienfächer des aktuellen Testbenutzers.
   const [subjects, setSubjects] = useState<Subject[]>([]);
-
-  // Eingabe für ein neues Studienfach.
   const [newName, setNewName] = useState("");
-
-  // ID des aktuell geöffneten Studienfachs.
-  // null bedeutet, dass keine PDF-Verwaltung geöffnet ist.
-  const [selectedSubjectId, setSelectedSubjectId] = useState<number | null>(
-    null
-  );
-
-  // Zustände für das Laden, Speichern und die Fehleranzeige.
+  const [selectedSubjectId, setSelectedSubjectId] = useState<number | null>(null);
+  const [renameTarget, setRenameTarget] = useState<Subject | null>(null);
+  const [renameName, setRenameName] = useState("");
+  const [deleteTarget, setDeleteTarget] = useState<Subject | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [actionSubjectId, setActionSubjectId] = useState<number | null>(null);
   const [error, setError] = useState("");
 
-  // Studienfächer vom FastAPI-Backend abrufen.
   async function loadSubjects() {
     try {
-      setError("");
-
       const data = await getSubjects(token);
-
-      // Die Fachliste mit den aktuellen Daten aktualisieren.
       setSubjects(data);
+      setError("");
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Unbekannter Fehler"
-      );
+      setError(err instanceof Error ? err.message : "Unbekannter Fehler");
     } finally {
       setLoading(false);
     }
   }
 
-  // Beim ersten Laden der Seite alle Studienfächer abrufen.
   useEffect(() => {
-    void loadSubjects();
-  }, []);
+    let active = true;
 
-  // Neues Studienfach erstellen.
+    getSubjects(token)
+      .then((data) => {
+        if (active) {
+          setSubjects(data);
+          setError("");
+        }
+      })
+      .catch((err) => {
+        if (active) {
+          setError(err instanceof Error ? err.message : "Unbekannter Fehler");
+        }
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [token]);
+
   async function handleCreate(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-
     const name = newName.trim();
-
-    // Leere Namen und doppelte Formularübermittlungen verhindern.
     if (!name || saving) return;
 
     try {
       setSaving(true);
       setError("");
-
-      // Studienfach über die REST-API erstellen.
       await createSubject(name, token);
-
-      // Eingabefeld leeren.
       setNewName("");
-
-      // Aktualisierte Fachliste laden.
       await loadSubjects();
     } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : "Fach konnte nicht erstellt werden."
-      );
+      setError(err instanceof Error ? err.message : "Fach konnte nicht erstellt werden.");
     } finally {
       setSaving(false);
     }
   }
 
-  // Bestehendes Studienfach umbenennen.
-  async function handleRename(subject: Subject) {
-    const name = window
-      .prompt("Neuer Fachname:", subject.name)
-      ?.trim();
+  function openRenameDialog(subject: Subject) {
+    setRenameTarget(subject);
+    setRenameName(subject.name);
+  }
 
-    // Abbrechen, leere oder unveränderte Namen ignorieren.
-    if (!name || name === subject.name) return;
+  async function handleRename(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const name = renameName.trim();
+    if (!renameTarget || !name || name === renameTarget.name || actionSubjectId !== null) return;
 
     try {
+      setActionSubjectId(renameTarget.id);
       setError("");
-
-      // Neuen Namen in PostgreSQL speichern.
-      await updateSubject(subject.id, name, token);
-
-      // Fachliste aktualisieren.
+      await updateSubject(renameTarget.id, name, token);
       await loadSubjects();
+      setRenameTarget(null);
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Umbenennen fehlgeschlagen."
-      );
+      setError(err instanceof Error ? err.message : "Umbenennen fehlgeschlagen.");
+    } finally {
+      setActionSubjectId(null);
     }
   }
 
-  // Studienfach inklusive zugehöriger PDFs löschen.
-  async function handleDelete(subject: Subject) {
-    // Vor dem Löschen eine Bestätigung verlangen.
-    const confirmed = window.confirm(
-      `Fach "${subject.name}" inklusive aller PDFs wirklich löschen?`
-    );
-
-    if (!confirmed) return;
+  async function handleDelete() {
+    if (!deleteTarget || actionSubjectId !== null) return;
 
     try {
+      setActionSubjectId(deleteTarget.id);
       setError("");
+      await deleteSubject(deleteTarget.id, token);
 
-      // Studienfach und seine Dokumente im Backend löschen.
-      await deleteSubject(subject.id, token);
-
-      // Geöffnete PDF-Verwaltung schließen, falls dieses Fach gelöscht wurde.
-      if (selectedSubjectId === subject.id) {
+      if (selectedSubjectId === deleteTarget.id) {
         setSelectedSubjectId(null);
       }
 
-      // Fachliste aktualisieren.
       await loadSubjects();
+      setDeleteTarget(null);
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Löschen fehlgeschlagen."
-      );
+      setError(err instanceof Error ? err.message : "Löschen fehlgeschlagen.");
+    } finally {
+      setActionSubjectId(null);
     }
   }
 
-  // PDF-Verwaltung für ein Studienfach öffnen oder schließen.
-  function toggleDocuments(subjectId: number) {
-    setSelectedSubjectId((currentId) =>
-      currentId === subjectId ? null : subjectId
-    );
-  }
-
   return (
-    <main
-      style={{
-        maxWidth: 900,
-        margin: "40px auto",
-        padding: 20,
-      }}
-    >
-      <h1>StudyAI – Meine Studienfächer</h1>
+    <main className="mx-auto w-full max-w-7xl px-4 py-8 sm:px-6 sm:py-10 lg:px-8">
+      <section className="mb-8 flex flex-col gap-6 lg:flex-row lg:items-end lg:justify-between">
+        <div className="max-w-2xl">
+          <div className="mb-3 flex items-center gap-2 text-sm font-semibold text-blue-600">
+            <LayoutDashboard className="size-4" aria-hidden="true" />
+            Dashboard
+          </div>
+          <h1 className="text-3xl font-bold tracking-tight text-slate-950 sm:text-4xl">
+            Deine Studienfächer
+          </h1>
+          <p className="mt-3 text-base leading-7 text-slate-600 sm:text-lg">
+            Organisiere deine Fächer und verwalte alle Vorlesungsunterlagen an einem Ort.
+          </p>
+        </div>
 
-      <p>
-        Verwalte deine Studienfächer und die dazugehörigen
-        Vorlesungsunterlagen.
-      </p>
-
-      {/* Formular zum Erstellen eines neuen Studienfachs. */}
-      <form
-        onSubmit={handleCreate}
-        style={{
-          display: "flex",
-          gap: 12,
-          marginTop: 24,
-          marginBottom: 32,
-        }}
-      >
-        <input
-          type="text"
-          value={newName}
-          onChange={(event) => setNewName(event.target.value)}
-          placeholder="Neues Fach, z. B. Web Engineering 2"
-          maxLength={100}
-          required
-          style={{
-            flex: 1,
-            minWidth: 0,
-            padding: 10,
-          }}
-        />
-
-        <button type="submit" disabled={saving}>
-          {saving ? "Speichert..." : "Fach hinzufügen"}
-        </button>
-      </form>
-
-      {/* Fehlermeldungen bei API-Problemen anzeigen. */}
-      {error && (
-        <p role="alert" style={{ color: "red" }}>
-          {error}
-        </p>
-      )}
-
-      <h2>Meine Fächer</h2>
-
-      {loading ? (
-        <p>Fächer werden geladen...</p>
-      ) : subjects.length === 0 ? (
-        <p>Noch keine Studienfächer vorhanden.</p>
-      ) : (
-        <ul
-          style={{
-            listStyle: "none",
-            padding: 0,
-          }}
-        >
-          {subjects.map((subject) => (
-            <li
-              key={subject.id}
-              style={{
-                padding: 15,
-                marginBottom: 12,
-                border: "1px solid #ccc",
-                borderRadius: 8,
-              }}
-            >
-              {/* Fachname und Aktionsbuttons. */}
-              <div
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  flexWrap: "wrap",
-                  gap: 12,
-                }}
-              >
-                <strong>{subject.name}</strong>
-
-                <div
-                  style={{
-                    display: "flex",
-                    flexWrap: "wrap",
-                    gap: 8,
-                  }}
-                >
-                  {/* Dokumentverwaltung dieses Fachs öffnen oder schließen. */}
-                  <button
-                    type="button"
-                    onClick={() => toggleDocuments(subject.id)}
-                  >
-                    {selectedSubjectId === subject.id
-                      ? "Schließen"
-                      : "PDFs"}
-                  </button>
-
-                  {/* Studienfach umbenennen. */}
-                  <button
-                    type="button"
-                    onClick={() => void handleRename(subject)}
-                  >
-                    Umbenennen
-                  </button>
-
-                  {/* Studienfach inklusive PDFs löschen. */}
-                  <button
-                    type="button"
-                    onClick={() => void handleDelete(subject)}
-                  >
-                    Löschen
-                  </button>
-                </div>
+        <div className="flex w-full gap-3 sm:w-auto">
+          <Card className="flex-1 border-blue-100 bg-blue-50/70 shadow-none sm:min-w-40">
+            <CardContent className="flex items-center gap-3 p-4">
+              <span className="grid size-10 place-items-center rounded-lg bg-blue-100 text-blue-700">
+                <BookOpen className="size-5" aria-hidden="true" />
+              </span>
+              <div>
+                <p className="text-2xl font-bold text-slate-950">{subjects.length}</p>
+                <p className="text-xs font-medium text-slate-500">
+                  {subjects.length === 1 ? "Studienfach" : "Studienfächer"}
+                </p>
               </div>
+            </CardContent>
+          </Card>
+        </div>
+      </section>
 
-              {/* PDF-Verwaltung nur beim ausgewählten Fach anzeigen. */}
-              {selectedSubjectId === subject.id && (
-                <DocumentsSection
-                  key={subject.id}
-                  subjectId={subject.id}
-                  token={token}
-                />
-              )}
-            </li>
-          ))}
-        </ul>
+      <Card className="mb-10 overflow-hidden border-slate-200 shadow-sm">
+        <CardContent className="p-5 sm:p-6">
+          <div className="flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
+            <div className="flex items-start gap-3">
+              <span className="mt-0.5 grid size-10 shrink-0 place-items-center rounded-xl bg-blue-600 text-white">
+                <Plus className="size-5" aria-hidden="true" />
+              </span>
+              <div>
+                <h2 className="font-semibold text-slate-950">Neues Studienfach</h2>
+                <p className="mt-1 text-sm text-slate-500">Lege ein Fach für deine Unterlagen an.</p>
+              </div>
+            </div>
+
+            <form onSubmit={handleCreate} className="flex w-full flex-col gap-3 sm:flex-row lg:max-w-xl">
+              <Label htmlFor="new-subject" className="sr-only">Name des neuen Studienfachs</Label>
+              <Input
+                id="new-subject"
+                type="text"
+                value={newName}
+                onChange={(event) => setNewName(event.target.value)}
+                placeholder="z. B. Web Engineering 2"
+                maxLength={100}
+                className="flex-1"
+                required
+              />
+              <Button type="submit" className="sm:shrink-0" disabled={saving || !newName.trim()}>
+                {saving ? <Loader2 className="size-4 animate-spin" aria-hidden="true" /> : <Plus className="size-4" aria-hidden="true" />}
+                {saving ? "Wird erstellt …" : "Fach hinzufügen"}
+              </Button>
+            </form>
+          </div>
+        </CardContent>
+      </Card>
+
+      {error && (
+        <div role="alert" className="mb-6 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+          {error}
+        </div>
       )}
+
+      <section aria-labelledby="subjects-heading">
+        <div className="mb-5 flex items-center justify-between gap-4">
+          <div>
+            <h2 id="subjects-heading" className="text-xl font-bold tracking-tight text-slate-950">Meine Fächer</h2>
+            <p className="mt-1 text-sm text-slate-500">Wähle ein Fach, um die zugehörigen PDFs zu verwalten.</p>
+          </div>
+        </div>
+
+        {loading ? (
+          <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3" aria-label="Fächer werden geladen">
+            {[0, 1, 2].map((item) => (
+              <div key={item} className="h-48 animate-pulse rounded-xl border bg-white p-5">
+                <div className="size-11 rounded-xl bg-slate-200" />
+                <div className="mt-5 h-5 w-2/3 rounded bg-slate-200" />
+                <div className="mt-3 h-4 w-1/2 rounded bg-slate-100" />
+              </div>
+            ))}
+          </div>
+        ) : subjects.length === 0 ? (
+          <div className="rounded-2xl border border-dashed border-slate-300 bg-white px-6 py-14 text-center">
+            <span className="mx-auto grid size-14 place-items-center rounded-2xl bg-blue-50 text-blue-600">
+              <Sparkles className="size-6" aria-hidden="true" />
+            </span>
+            <h3 className="mt-5 text-lg font-semibold text-slate-950">Dein Lernbereich ist bereit</h3>
+            <p className="mx-auto mt-2 max-w-md text-sm leading-6 text-slate-500">
+              Erstelle oben dein erstes Studienfach und füge anschließend deine Vorlesungsunterlagen hinzu.
+            </p>
+          </div>
+        ) : (
+          <div className="grid items-start gap-4 md:grid-cols-2 xl:grid-cols-3">
+            {subjects.map((subject) => {
+              const isSelected = selectedSubjectId === subject.id;
+              const isWorking = actionSubjectId === subject.id;
+
+              return (
+                <article
+                  key={subject.id}
+                  className={cn(
+                    "overflow-hidden rounded-xl border bg-white shadow-sm transition-shadow hover:shadow-md",
+                    isSelected && "border-blue-300 ring-2 ring-blue-100 md:col-span-2 xl:col-span-3",
+                  )}
+                >
+                  <div className="p-5">
+                    <div className="flex items-start justify-between gap-4">
+                      <span className="grid size-11 shrink-0 place-items-center rounded-xl bg-blue-50 text-blue-600">
+                        <FolderOpen className="size-5" aria-hidden="true" />
+                      </span>
+                      <div className="flex items-center gap-1">
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          onClick={() => openRenameDialog(subject)}
+                          disabled={isWorking}
+                          aria-label={`${subject.name} umbenennen`}
+                        >
+                          <Pencil className="size-4" aria-hidden="true" />
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          onClick={() => setDeleteTarget(subject)}
+                          disabled={isWorking}
+                          className="hover:bg-red-50 hover:text-red-600"
+                          aria-label={`${subject.name} löschen`}
+                        >
+                          <Trash2 className="size-4" aria-hidden="true" />
+                        </Button>
+                      </div>
+                    </div>
+
+                    <h3 className="mt-5 break-words text-lg font-semibold text-slate-950">{subject.name}</h3>
+                    <p className="mt-1 text-sm text-slate-500">PDF-Unterlagen und Lernmaterialien</p>
+
+                    <Button
+                      variant={isSelected ? "secondary" : "outline"}
+                      className="mt-5 w-full"
+                      onClick={() => setSelectedSubjectId(isSelected ? null : subject.id)}
+                      aria-expanded={isSelected}
+                      aria-controls={`documents-${subject.id}`}
+                    >
+                      <FileText className="size-4" aria-hidden="true" />
+                      {isSelected ? "Unterlagen schließen" : "Unterlagen öffnen"}
+                      {isSelected ? <ChevronUp className="ml-auto size-4" aria-hidden="true" /> : <ChevronDown className="ml-auto size-4" aria-hidden="true" />}
+                    </Button>
+                  </div>
+
+                  {isSelected && (
+                    <div id={`documents-${subject.id}`} className="border-t bg-slate-50/70 p-4 sm:p-5">
+                      <DocumentsSection subjectId={subject.id} subjectName={subject.name} token={token} />
+                    </div>
+                  )}
+                </article>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      <Dialog open={renameTarget !== null} onOpenChange={(open) => !open && actionSubjectId === null && setRenameTarget(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Studienfach umbenennen</DialogTitle>
+            <DialogDescription>Der neue Name wird sofort in deiner Fächerübersicht gespeichert.</DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleRename} className="space-y-5">
+            <div className="space-y-2">
+              <Label htmlFor="rename-subject">Fachname</Label>
+              <Input
+                id="rename-subject"
+                value={renameName}
+                onChange={(event) => setRenameName(event.target.value)}
+                maxLength={100}
+                autoFocus
+                required
+              />
+            </div>
+            <DialogFooter>
+              <DialogClose asChild>
+                <Button variant="outline" disabled={actionSubjectId !== null}>Abbrechen</Button>
+              </DialogClose>
+              <Button
+                type="submit"
+                disabled={
+                  actionSubjectId !== null ||
+                  !renameName.trim() ||
+                  renameName.trim() === renameTarget?.name
+                }
+              >
+                {actionSubjectId !== null && <Loader2 className="size-4 animate-spin" aria-hidden="true" />}
+                Änderungen speichern
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      <AlertDialog open={deleteTarget !== null} onOpenChange={(open) => !open && actionSubjectId === null && setDeleteTarget(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Studienfach wirklich löschen?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Das Fach „{deleteTarget?.name}“ und alle zugehörigen PDF-Dokumente werden dauerhaft gelöscht. Diese Aktion kann nicht rückgängig gemacht werden.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel className={buttonVariants({ variant: "outline" })} disabled={actionSubjectId !== null}>
+              Abbrechen
+            </AlertDialogCancel>
+            <AlertDialogAction
+              className={buttonVariants({ variant: "destructive" })}
+              onClick={(event) => {
+                event.preventDefault();
+                void handleDelete();
+              }}
+              disabled={actionSubjectId !== null}
+            >
+              {actionSubjectId !== null && <Loader2 className="size-4 animate-spin" aria-hidden="true" />}
+              Fach löschen
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </main>
   );
 }
