@@ -29,3 +29,5 @@ backend/uploads/
 .DS_Store
 Thumbs.db
 .idea/
+#
+*.zip
