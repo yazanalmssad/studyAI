@@ -190,6 +190,159 @@ export async function deleteDocument(
   }
 }
 
+export interface ChatSource {
+  chunk_id: number;
+  document_id: number;
+  filename: string;
+  page: number;
+  text: string;
+}
+
+export type ChatMessageRole = "user" | "assistant";
+
+export interface ChatMessage {
+  id: number;
+  chat_id: number;
+  role: ChatMessageRole;
+  content: string;
+  sources: ChatSource[];
+  created_at: string;
+}
+
+export interface Chat {
+  id: number;
+  subject_id: number;
+  title: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ChatDetail extends Chat {
+  messages: ChatMessage[];
+}
+
+export interface MessageExchange {
+  user_message: ChatMessage;
+  assistant_message: ChatMessage;
+}
+
+async function getChatError(response: Response, fallback: string) {
+  if (response.status === 401) {
+    return "Sitzung ungültig oder abgelaufen.";
+  }
+
+  try {
+    const body = (await response.json()) as { detail?: unknown };
+    return typeof body.detail === "string" ? body.detail : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+export async function getSubjectChats(
+  subjectId: number,
+  token: string,
+): Promise<Chat[]> {
+  const response = await fetch(`${API_URL}/api/chats/subject/${subjectId}`, {
+    headers: authHeaders(token),
+  });
+
+  if (!response.ok) {
+    throw new Error(await getChatError(response, "Chats konnten nicht geladen werden."));
+  }
+
+  return response.json();
+}
+
+export async function getChat(
+  chatId: number,
+  token: string,
+): Promise<ChatDetail> {
+  const response = await fetch(`${API_URL}/api/chats/${chatId}`, {
+    headers: authHeaders(token),
+  });
+
+  if (!response.ok) {
+    throw new Error(await getChatError(response, "Chat konnte nicht geladen werden."));
+  }
+
+  return response.json();
+}
+
+export async function createChat(
+  subjectId: number,
+  title: string,
+  token: string,
+): Promise<Chat> {
+  const response = await fetch(`${API_URL}/api/chats/`, {
+    method: "POST",
+    headers: {
+      ...authHeaders(token),
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ subject_id: subjectId, title }),
+  });
+
+  if (!response.ok) {
+    throw new Error(await getChatError(response, "Chat konnte nicht erstellt werden."));
+  }
+
+  return response.json();
+}
+
+export async function renameChat(
+  chatId: number,
+  title: string,
+  token: string,
+): Promise<Chat> {
+  const response = await fetch(`${API_URL}/api/chats/${chatId}`, {
+    method: "PATCH",
+    headers: {
+      ...authHeaders(token),
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ title }),
+  });
+
+  if (!response.ok) {
+    throw new Error(await getChatError(response, "Chat konnte nicht umbenannt werden."));
+  }
+
+  return response.json();
+}
+
+export async function deleteChat(chatId: number, token: string): Promise<void> {
+  const response = await fetch(`${API_URL}/api/chats/${chatId}`, {
+    method: "DELETE",
+    headers: authHeaders(token),
+  });
+
+  if (!response.ok) {
+    throw new Error(await getChatError(response, "Chat konnte nicht gelöscht werden."));
+  }
+}
+
+export async function sendChatMessage(
+  chatId: number,
+  content: string,
+  token: string,
+): Promise<MessageExchange> {
+  const response = await fetch(`${API_URL}/api/chats/${chatId}/messages`, {
+    method: "POST",
+    headers: {
+      ...authHeaders(token),
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ content }),
+  });
+
+  if (!response.ok) {
+    throw new Error(await getChatError(response, "Nachricht konnte nicht gesendet werden."));
+  }
+
+  return response.json();
+}
+
 
 /**
  * Datenstruktur eines registrierten Benutzers.

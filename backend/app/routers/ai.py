@@ -1,7 +1,7 @@
 
 from fastapi import APIRouter, Depends, HTTPException
 from google.genai.errors import APIError
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.core.dependencies import get_current_user
 from app.services.gemini_service import generate_text
@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from app.database import engine
 from app.models.document import Document
 from app.models.subject import Subject
-from app.services.rag_service import answer_question
+from app.services.rag_service import answer_question, answer_subject_question
 
 # Router für KI-Funktionen erstellen.
 router = APIRouter(
@@ -48,6 +48,34 @@ class RAGSource(BaseModel):
 class RAGResponse(BaseModel):
     answer: str
     sources: list[RAGSource]
+
+
+class SubjectRAGRequest(BaseModel):
+    subject_id: int = Field(gt=0)
+    question: str = Field(min_length=1, max_length=4000)
+
+    @field_validator("question")
+    @classmethod
+    def question_must_not_be_blank(cls, value: str) -> str:
+        question = value.strip()
+
+        if not question:
+            raise ValueError("Die Frage darf nicht leer sein.")
+
+        return question
+
+
+class SubjectRAGSource(BaseModel):
+    chunk_id: int
+    document_id: int
+    filename: str
+    page: int
+    text: str
+
+
+class SubjectRAGResponse(BaseModel):
+    answer: str
+    sources: list[SubjectRAGSource]
 
 
 # Geschützter Endpunkt für einfache KI-Anfragen.
@@ -116,6 +144,52 @@ def ask_document(
 
             # KI-Antwort und Quellen zurückgeben.
             return RAGResponse(**result)
+
+        except APIError:
+            raise HTTPException(
+                status_code=503,
+                detail="Gemini ist derzeit nicht verfügbar.",
+            )
+
+        except RuntimeError:
+            raise HTTPException(
+                status_code=502,
+                detail="Die RAG-Antwort konnte nicht erstellt werden.",
+            )
+
+
+@router.post("/ask-subject", response_model=SubjectRAGResponse)
+def ask_subject(
+    request: SubjectRAGRequest,
+    current_user=Depends(get_current_user),
+):
+    """Beantwortet eine Frage anhand aller fertigen PDFs eines eigenen Fachs."""
+
+    with Session(engine) as db:
+        # Fremde und nicht vorhandene Fächer werden identisch behandelt,
+        # damit keine Fachinformationen anderer Benutzer offengelegt werden.
+        subject = db.scalar(
+            select(Subject).where(
+                Subject.id == request.subject_id,
+                Subject.user_id == current_user.id,
+            )
+        )
+
+        if subject is None:
+            raise HTTPException(
+                status_code=404,
+                detail="Studienfach nicht gefunden.",
+            )
+
+        try:
+            result = answer_subject_question(
+                db=db,
+                question=request.question,
+                subject_id=subject.id,
+                top_k=5,
+            )
+
+            return SubjectRAGResponse(**result)
 
         except APIError:
             raise HTTPException(

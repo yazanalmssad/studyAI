@@ -6,12 +6,13 @@ import {
   FolderOpen,
   LayoutDashboard,
   Loader2,
+  MessageSquareText,
   Pencil,
   Plus,
   Sparkles,
   Trash2,
 } from "lucide-react";
-import { useEffect, useState, type FormEvent } from "react";
+import { lazy, Suspense, useEffect, useState, type FormEvent } from "react";
 
 import DocumentsSection from "@/components/DocumentsSection";
 import {
@@ -51,10 +52,13 @@ interface SubjectsPageProps {
   token: string;
 }
 
+const ChatSection = lazy(() => import("@/components/ChatSection"));
+
 export default function SubjectsPage({ token }: SubjectsPageProps) {
   const [subjects, setSubjects] = useState<Subject[]>([]);
   const [newName, setNewName] = useState("");
   const [selectedSubjectId, setSelectedSubjectId] = useState<number | null>(null);
+  const [activeSubjectView, setActiveSubjectView] = useState<"documents" | "chat">("documents");
   const [renameTarget, setRenameTarget] = useState<Subject | null>(null);
   const [renameName, setRenameName] = useState("");
   const [deleteTarget, setDeleteTarget] = useState<Subject | null>(null);
@@ -120,6 +124,16 @@ export default function SubjectsPage({ token }: SubjectsPageProps) {
   function openRenameDialog(subject: Subject) {
     setRenameTarget(subject);
     setRenameName(subject.name);
+  }
+
+  function toggleSubject(subjectId: number) {
+    if (selectedSubjectId === subjectId) {
+      setSelectedSubjectId(null);
+      return;
+    }
+
+    setSelectedSubjectId(subjectId);
+    setActiveSubjectView("documents");
   }
 
   async function handleRename(event: FormEvent<HTMLFormElement>) {
@@ -238,7 +252,7 @@ export default function SubjectsPage({ token }: SubjectsPageProps) {
         <div className="mb-5 flex items-center justify-between gap-4">
           <div>
             <h2 id="subjects-heading" className="text-xl font-bold tracking-tight text-slate-950">Meine Fächer</h2>
-            <p className="mt-1 text-sm text-slate-500">Wähle ein Fach, um die zugehörigen PDFs zu verwalten.</p>
+            <p className="mt-1 text-sm text-slate-500">Wähle ein Fach, um Unterlagen und KI-Chats zu verwalten.</p>
           </div>
         </div>
 
@@ -310,19 +324,82 @@ export default function SubjectsPage({ token }: SubjectsPageProps) {
                     <Button
                       variant={isSelected ? "secondary" : "outline"}
                       className="mt-5 w-full"
-                      onClick={() => setSelectedSubjectId(isSelected ? null : subject.id)}
+                      onClick={() => toggleSubject(subject.id)}
                       aria-expanded={isSelected}
-                      aria-controls={`documents-${subject.id}`}
+                      aria-controls={`subject-content-${subject.id}`}
                     >
-                      <FileText className="size-4" aria-hidden="true" />
-                      {isSelected ? "Unterlagen schließen" : "Unterlagen öffnen"}
+                      <BookOpen className="size-4" aria-hidden="true" />
+                      {isSelected ? "Fachbereich schließen" : "Fachbereich öffnen"}
                       {isSelected ? <ChevronUp className="ml-auto size-4" aria-hidden="true" /> : <ChevronDown className="ml-auto size-4" aria-hidden="true" />}
                     </Button>
                   </div>
 
                   {isSelected && (
-                    <div id={`documents-${subject.id}`} className="border-t bg-slate-50/70 p-4 sm:p-5">
-                      <DocumentsSection subjectId={subject.id} subjectName={subject.name} token={token} />
+                    <div id={`subject-content-${subject.id}`} className="border-t bg-slate-50/70 p-4 sm:p-5">
+                      <div
+                        role="tablist"
+                        aria-label={`Bereiche für ${subject.name}`}
+                        className="mb-5 grid w-full grid-cols-2 rounded-xl border bg-white p-1 sm:w-fit sm:min-w-80"
+                      >
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={activeSubjectView === "documents"}
+                          onClick={() => setActiveSubjectView("documents")}
+                          className={cn(
+                            "flex items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-sm font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500",
+                            activeSubjectView === "documents"
+                              ? "bg-blue-600 text-white shadow-sm"
+                              : "text-slate-600 hover:bg-slate-100 hover:text-slate-900",
+                          )}
+                        >
+                          <FileText className="size-4" aria-hidden="true" />
+                          Unterlagen
+                        </button>
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={activeSubjectView === "chat"}
+                          onClick={() => setActiveSubjectView("chat")}
+                          className={cn(
+                            "flex items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-sm font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500",
+                            activeSubjectView === "chat"
+                              ? "bg-blue-600 text-white shadow-sm"
+                              : "text-slate-600 hover:bg-slate-100 hover:text-slate-900",
+                          )}
+                        >
+                          <MessageSquareText className="size-4" aria-hidden="true" />
+                          KI-Chat
+                        </button>
+                      </div>
+
+                      {activeSubjectView === "documents" ? (
+                        <div role="tabpanel" aria-label="Unterlagen">
+                          <DocumentsSection
+                            subjectId={subject.id}
+                            subjectName={subject.name}
+                            token={token}
+                          />
+                        </div>
+                      ) : (
+                        <div role="tabpanel" aria-label="KI-Chat">
+                          <Suspense
+                            fallback={
+                              <div className="grid min-h-96 place-items-center rounded-xl border bg-white">
+                                <Loader2 className="size-6 animate-spin text-blue-600" aria-hidden="true" />
+                                <span className="sr-only">Chatbereich wird geladen</span>
+                              </div>
+                            }
+                          >
+                            <ChatSection
+                              key={subject.id}
+                              subjectId={subject.id}
+                              subjectName={subject.name}
+                              token={token}
+                            />
+                          </Suspense>
+                        </div>
+                      )}
                     </div>
                   )}
                 </article>

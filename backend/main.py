@@ -6,6 +6,7 @@ from app.routers.documents import router as documents_router
 # Router für die Registrierung und spätere Anmeldung.
 from app.routers.auth import router as auth_router
 from app.routers import ai
+from app.routers import chats
 
 app = FastAPI()
 
@@ -30,6 +31,9 @@ app.include_router(auth_router)
 
 # Endpunkte für die KI-Funktionen registrieren.
 app.include_router(ai.router)
+
+# Endpunkte für persistente fachbezogene Chatverläufe registrieren.
+app.include_router(chats.router)
 
 class QuestionRequest(BaseModel):
     question: str
