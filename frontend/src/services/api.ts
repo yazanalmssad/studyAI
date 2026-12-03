@@ -107,12 +107,19 @@ export async function deleteSubject(
  * Datenstruktur eines hochgeladenen PDF-Dokuments.
  * Entspricht dem DocumentResponse-Schema unseres FastAPI-Backends.
  */
+export type DocumentProcessingStatus =
+  | "pending"
+  | "processing"
+  | "completed"
+  | "failed";
+
 export interface StudyDocument {
   id: number;
   filename: string;
   subject_id: number;
   file_size: number;
   uploaded_at: string;
+  processing_status: DocumentProcessingStatus;
 }
 
 export async function getDocuments(

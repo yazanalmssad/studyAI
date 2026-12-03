@@ -1,5 +1,7 @@
 import {
+  CircleAlert,
   CheckCircle2,
+  Clock3,
   FileText,
   Loader2,
   Trash2,
@@ -32,6 +34,7 @@ import {
   deleteDocument,
   getDocuments,
   uploadDocument,
+  type DocumentProcessingStatus,
   type StudyDocument,
 } from "@/services/api";
 
@@ -42,6 +45,33 @@ interface DocumentsSectionProps {
 }
 
 const MAX_FILE_SIZE = 20 * 1024 * 1024;
+const POLLING_INTERVAL_MS = 3000;
+
+const processingStatusConfig = {
+  pending: {
+    label: "Wartet",
+    icon: Clock3,
+    className: "border-amber-200 bg-amber-50 text-amber-700",
+  },
+  processing: {
+    label: "Wird verarbeitet",
+    icon: Loader2,
+    className: "border-blue-200 bg-blue-50 text-blue-700",
+  },
+  completed: {
+    label: "Bereit für KI-Chat",
+    icon: CheckCircle2,
+    className: "border-emerald-200 bg-emerald-50 text-emerald-700",
+  },
+  failed: {
+    label: "Verarbeitung fehlgeschlagen",
+    icon: CircleAlert,
+    className: "border-red-200 bg-red-50 text-red-700",
+  },
+} satisfies Record<
+  DocumentProcessingStatus,
+  { label: string; icon: typeof Clock3; className: string }
+>;
 
 function formatFileSize(bytes: number) {
   if (bytes < 1024) return `${bytes} B`;
@@ -57,6 +87,27 @@ function formatUploadDate(date: string) {
   }).format(new Date(date));
 }
 
+function ProcessingStatus({ status }: { status: DocumentProcessingStatus }) {
+  const config = processingStatusConfig[status];
+  const Icon = config.icon;
+
+  return (
+    <span
+      role="status"
+      className={cn(
+        "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-sm font-medium",
+        config.className,
+      )}
+    >
+      <Icon
+        className={cn("size-3.5", status === "processing" && "animate-spin")}
+        aria-hidden="true"
+      />
+      {config.label}
+    </span>
+  );
+}
+
 export default function DocumentsSection({ subjectId, subjectName, token }: DocumentsSectionProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [documents, setDocuments] = useState<StudyDocument[]>([]);
@@ -67,7 +118,13 @@ export default function DocumentsSection({ subjectId, subjectName, token }: Docu
   const [deleting, setDeleting] = useState(false);
   const [dragActive, setDragActive] = useState(false);
   const [error, setError] = useState("");
+  const [pollingError, setPollingError] = useState("");
   const [success, setSuccess] = useState("");
+
+  const hasActiveProcessing = documents.some(
+    ({ processing_status }) =>
+      processing_status === "pending" || processing_status === "processing",
+  );
 
   useEffect(() => {
     let active = true;
@@ -77,6 +134,7 @@ export default function DocumentsSection({ subjectId, subjectName, token }: Docu
         if (active) {
           setDocuments(data);
           setError("");
+          setPollingError("");
         }
       })
       .catch((err) => {
@@ -92,6 +150,42 @@ export default function DocumentsSection({ subjectId, subjectName, token }: Docu
       active = false;
     };
   }, [subjectId, token]);
+
+  useEffect(() => {
+    if (!hasActiveProcessing) return;
+
+    let active = true;
+    let requestInFlight = false;
+
+    // Nur solange mindestens eine PDF verarbeitet wird, den bestehenden
+    // Listen-Endpunkt abfragen. Ein langsamer Request wird nicht überholt.
+    const intervalId = window.setInterval(async () => {
+      if (requestInFlight) return;
+      requestInFlight = true;
+
+      try {
+        const updatedDocuments = await getDocuments(subjectId, token);
+
+        if (active) {
+          setDocuments(updatedDocuments);
+          setPollingError("");
+        }
+      } catch {
+        if (active) {
+          setPollingError(
+            "Der Verarbeitungsstatus konnte nicht aktualisiert werden. Der nächste Versuch erfolgt automatisch.",
+          );
+        }
+      } finally {
+        requestInFlight = false;
+      }
+    }, POLLING_INTERVAL_MS);
+
+    return () => {
+      active = false;
+      window.clearInterval(intervalId);
+    };
+  }, [hasActiveProcessing, subjectId, token]);
 
   function selectFile(file: File | null) {
     setSuccess("");
@@ -149,7 +243,9 @@ export default function DocumentsSection({ subjectId, subjectName, token }: Docu
       const filename = selectedFile.name;
 
       await uploadDocument(subjectId, selectedFile, token);
-      setDocuments(await getDocuments(subjectId, token));
+      const updatedDocuments = await getDocuments(subjectId, token);
+      setDocuments(updatedDocuments);
+      setPollingError("");
       clearSelectedFile();
       setSuccess(`„${filename}“ wurde erfolgreich hochgeladen.`);
     } catch (err) {
@@ -168,6 +264,7 @@ export default function DocumentsSection({ subjectId, subjectName, token }: Docu
       setSuccess("");
       await deleteDocument(deleteTarget.id, token);
       setDocuments((current) => current.filter((item) => item.id !== deleteTarget.id));
+      setPollingError("");
       setSuccess(`„${deleteTarget.filename}“ wurde gelöscht.`);
       setDeleteTarget(null);
     } catch (err) {
@@ -258,6 +355,12 @@ export default function DocumentsSection({ subjectId, subjectName, token }: Docu
             {success}
           </div>
         )}
+        {pollingError && (
+          <div className="mt-4 flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-3 text-sm text-amber-800">
+            <CircleAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+            {pollingError}
+          </div>
+        )}
       </div>
 
       <div className="mt-6">
@@ -302,6 +405,9 @@ export default function DocumentsSection({ subjectId, subjectName, token }: Docu
                   <p className="mt-0.5 text-xs text-slate-500">
                     {formatFileSize(document.file_size)} · {formatUploadDate(document.uploaded_at)}
                   </p>
+                  <div className="mt-2">
+                    <ProcessingStatus status={document.processing_status} />
+                  </div>
                 </div>
                 <Button
                   variant="ghost"

@@ -32,3 +32,14 @@ class Document(Base):
         DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc)
     )
+
+    # Status der automatischen PDF-Verarbeitung.
+    # pending: Noch nicht verarbeitet
+    # processing: Verarbeitung läuft
+    # completed: Alle Chunks und Embeddings gespeichert
+    # failed: Fehler bei der Verarbeitung
+    processing_status: Mapped[str] = mapped_column(
+        String(20),
+        nullable=False,
+        server_default="pending",
+    )

@@ -22,3 +22,6 @@ class DocumentResponse(BaseModel):
 
     # Zeitpunkt, zu dem das Dokument hochgeladen wurde.
     uploaded_at: datetime
+
+    # Aktueller Stand der automatischen RAG-Verarbeitung.
+    processing_status: str

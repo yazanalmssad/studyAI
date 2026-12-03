@@ -2,7 +2,7 @@
 from pathlib import Path
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, BackgroundTasks
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -12,6 +12,10 @@ from app.schemas.document import DocumentResponse
 from sqlalchemy import select
 from app.core.dependencies import get_current_user
 from app.models.user import User
+
+from app.services.document_background_service import (
+    process_document_background,
+)
 
 # Alle Dokumenten-Endpunkte benötigen einen gültigen JWT.
 router = APIRouter(
@@ -31,9 +35,11 @@ MAX_FILE_SIZE = 20 * 1024 * 1024
 @router.post("/{subject_id}", response_model=DocumentResponse, status_code=201)
 def upload_document(
     subject_id: int,
+    background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
+
 ):
     # Prüfen, ob das ausgewählte Studienfach existiert
     # und unserem vorläufigen Testbenutzer gehört.
@@ -92,6 +98,9 @@ def upload_document(
         db.add(document)
         db.commit()
         db.refresh(document)
+
+        # Hintergrundtask zur PDF-Verarbeitung starten.
+        background_tasks.add_task(process_document_background, document.id)
 
         return document
 
