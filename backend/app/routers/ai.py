@@ -6,6 +6,14 @@ from pydantic import BaseModel, Field
 from app.core.dependencies import get_current_user
 from app.services.gemini_service import generate_text
 
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.database import engine
+from app.models.document import Document
+from app.models.subject import Subject
+from app.services.rag_service import answer_question
+
 # Router für KI-Funktionen erstellen.
 router = APIRouter(
     prefix="/api/ai",
@@ -21,6 +29,25 @@ class AIRequest(BaseModel):
 # Datenmodell für die KI-Antwort.
 class AIResponse(BaseModel):
     answer: str
+
+
+# Anfrage für Fragen zu hochgeladenen PDFs.
+class RAGRequest(BaseModel):
+    question: str = Field(min_length=1, max_length=4000)
+    document_id: int = Field(gt=0)
+
+
+# Quelle einer RAG-Antwort.
+class RAGSource(BaseModel):
+    chunk_id: int
+    page: int
+    text: str
+
+
+# Antwort mit den gefundenen Quellen.
+class RAGResponse(BaseModel):
+    answer: str
+    sources: list[RAGSource]
 
 
 # Geschützter Endpunkt für einfache KI-Anfragen.
@@ -49,3 +76,55 @@ def generate_ai_response(
             status_code=502,
             detail="Gemini konnte keine gültige Antwort erzeugen."
         )
+
+
+@router.post("/ask", response_model=RAGResponse)
+def ask_document(
+    request: RAGRequest,
+    current_user=Depends(get_current_user),
+):
+    """Beantwortet eine Frage zu einem eigenen PDF-Dokument."""
+
+    # Bestehende Datenbankverbindung verwenden.
+    with Session(engine) as db:
+
+        # Dokument nur auswählen, wenn sein Fach
+        # dem angemeldeten Benutzer gehört.
+        document = db.scalar(
+            select(Document)
+            .join(Subject, Document.subject_id == Subject.id)
+            .where(
+                Document.id == request.document_id,
+                Subject.user_id == current_user.id,
+            )
+        )
+
+        if document is None:
+            raise HTTPException(
+                status_code=404,
+                detail="Dokument nicht gefunden.",
+            )
+
+        try:
+            # RAG-Service für das ausgewählte Dokument aufrufen.
+            result = answer_question(
+                db=db,
+                question=request.question,
+                document_id=document.id,
+                top_k=3,
+            )
+
+            # KI-Antwort und Quellen zurückgeben.
+            return RAGResponse(**result)
+
+        except APIError:
+            raise HTTPException(
+                status_code=503,
+                detail="Gemini ist derzeit nicht verfügbar.",
+            )
+
+        except RuntimeError:
+            raise HTTPException(
+                status_code=502,
+                detail="Die RAG-Antwort konnte nicht erstellt werden.",
+            )
