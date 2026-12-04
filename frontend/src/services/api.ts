@@ -190,6 +190,116 @@ export async function deleteDocument(
   }
 }
 
+export interface DocumentSummarySource {
+  page: number;
+}
+
+export interface DocumentSummary {
+  document_id: number;
+  filename: string;
+  summary: string;
+  sources: DocumentSummarySource[];
+}
+
+export class DocumentNotFoundError extends Error {
+  constructor(message = "Dokument nicht gefunden.") {
+    super(message);
+    this.name = "DocumentNotFoundError";
+  }
+}
+
+const NO_DOCUMENT_SUMMARY_DETAIL =
+  "Für dieses Dokument gibt es noch keine Zusammenfassung.";
+
+async function getSummaryError(response: Response, fallback: string) {
+  if (response.status === 401) {
+    return "Sitzung ungültig oder abgelaufen.";
+  }
+
+  try {
+    const body = (await response.json()) as { detail?: unknown };
+    return typeof body.detail === "string" ? body.detail : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+/** Lädt ausschließlich eine bereits gespeicherte Zusammenfassung. */
+export async function getDocumentSummary(
+  documentId: number,
+  token: string,
+): Promise<DocumentSummary | null> {
+  const response = await fetch(
+    `${API_URL}/api/ai/document-summary/${documentId}`,
+    { headers: authHeaders(token) },
+  );
+
+  if (response.status === 404) {
+    const message = await getSummaryError(
+      response,
+      "Dokument oder Zusammenfassung wurde nicht gefunden.",
+    );
+
+    if (message === NO_DOCUMENT_SUMMARY_DETAIL) return null;
+
+    throw new DocumentNotFoundError(message);
+  }
+
+  if (!response.ok) {
+    throw new Error(
+      await getSummaryError(response, "Zusammenfassung konnte nicht geladen werden."),
+    );
+  }
+
+  return response.json();
+}
+
+/** Verwendet den gespeicherten Stand oder erstellt einmalig eine Zusammenfassung. */
+export async function createDocumentSummary(
+  documentId: number,
+  token: string,
+): Promise<DocumentSummary> {
+  const response = await fetch(`${API_URL}/api/ai/summarize-document`, {
+    method: "POST",
+    headers: {
+      ...authHeaders(token),
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ document_id: documentId }),
+  });
+
+  if (!response.ok) {
+    throw new Error(
+      await getSummaryError(response, "Zusammenfassung konnte nicht erstellt werden."),
+    );
+  }
+
+  return response.json();
+}
+
+/** Ersetzt den gespeicherten Stand auf ausdrücklichen Benutzerwunsch. */
+export async function regenerateDocumentSummary(
+  documentId: number,
+  token: string,
+): Promise<DocumentSummary> {
+  const response = await fetch(`${API_URL}/api/ai/regenerate-document-summary`, {
+    method: "POST",
+    headers: {
+      ...authHeaders(token),
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ document_id: documentId }),
+  });
+
+  if (!response.ok) {
+    throw new Error(
+      await getSummaryError(response, "Zusammenfassung konnte nicht neu erstellt werden."),
+    );
+  }
+
+  return response.json();
+}
+
 export interface ChatSource {
   chunk_id: number;
   document_id: number;

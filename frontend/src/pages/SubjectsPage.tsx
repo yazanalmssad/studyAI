@@ -7,6 +7,7 @@ import {
   LayoutDashboard,
   Loader2,
   MessageSquareText,
+  NotebookTabs,
   Pencil,
   Plus,
   Sparkles,
@@ -53,12 +54,17 @@ interface SubjectsPageProps {
 }
 
 const ChatSection = lazy(() => import("@/components/ChatSection"));
+const DocumentSummariesSection = lazy(
+  () => import("@/components/DocumentSummariesSection"),
+);
 
 export default function SubjectsPage({ token }: SubjectsPageProps) {
   const [subjects, setSubjects] = useState<Subject[]>([]);
   const [newName, setNewName] = useState("");
   const [selectedSubjectId, setSelectedSubjectId] = useState<number | null>(null);
-  const [activeSubjectView, setActiveSubjectView] = useState<"documents" | "chat">("documents");
+  const [activeSubjectView, setActiveSubjectView] = useState<
+    "documents" | "chat" | "summaries"
+  >("documents");
   const [renameTarget, setRenameTarget] = useState<Subject | null>(null);
   const [renameName, setRenameName] = useState("");
   const [deleteTarget, setDeleteTarget] = useState<Subject | null>(null);
@@ -339,7 +345,7 @@ export default function SubjectsPage({ token }: SubjectsPageProps) {
                       <div
                         role="tablist"
                         aria-label={`Bereiche für ${subject.name}`}
-                        className="mb-5 grid w-full grid-cols-2 rounded-xl border bg-white p-1 sm:w-fit sm:min-w-80"
+                        className="mb-5 grid w-full grid-cols-3 rounded-xl border bg-white p-1 sm:w-fit sm:min-w-[30rem]"
                       >
                         <button
                           type="button"
@@ -371,6 +377,22 @@ export default function SubjectsPage({ token }: SubjectsPageProps) {
                           <MessageSquareText className="size-4" aria-hidden="true" />
                           KI-Chat
                         </button>
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={activeSubjectView === "summaries"}
+                          onClick={() => setActiveSubjectView("summaries")}
+                          className={cn(
+                            "flex items-center justify-center gap-2 rounded-lg px-3 py-2.5 text-sm font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 sm:px-4",
+                            activeSubjectView === "summaries"
+                              ? "bg-blue-600 text-white shadow-sm"
+                              : "text-slate-600 hover:bg-slate-100 hover:text-slate-900",
+                          )}
+                        >
+                          <NotebookTabs className="size-4" aria-hidden="true" />
+                          <span className="hidden sm:inline">Zusammenfassungen</span>
+                          <span className="sm:hidden">Zusammenf.</span>
+                        </button>
                       </div>
 
                       {activeSubjectView === "documents" ? (
@@ -381,7 +403,7 @@ export default function SubjectsPage({ token }: SubjectsPageProps) {
                             token={token}
                           />
                         </div>
-                      ) : (
+                      ) : activeSubjectView === "chat" ? (
                         <div role="tabpanel" aria-label="KI-Chat">
                           <Suspense
                             fallback={
@@ -392,6 +414,24 @@ export default function SubjectsPage({ token }: SubjectsPageProps) {
                             }
                           >
                             <ChatSection
+                              key={subject.id}
+                              subjectId={subject.id}
+                              subjectName={subject.name}
+                              token={token}
+                            />
+                          </Suspense>
+                        </div>
+                      ) : (
+                        <div role="tabpanel" aria-label="Zusammenfassungen">
+                          <Suspense
+                            fallback={
+                              <div className="grid min-h-96 place-items-center rounded-xl border bg-white">
+                                <Loader2 className="size-6 animate-spin text-blue-600" aria-hidden="true" />
+                                <span className="sr-only">Zusammenfassungen werden geladen</span>
+                              </div>
+                            }
+                          >
+                            <DocumentSummariesSection
                               key={subject.id}
                               subjectId={subject.id}
                               subjectName={subject.name}
