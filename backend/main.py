@@ -7,6 +7,7 @@ from app.routers.documents import router as documents_router
 from app.routers.auth import router as auth_router
 from app.routers import ai
 from app.routers import chats
+from app.routers import flashcards
 
 app = FastAPI()
 
@@ -34,6 +35,9 @@ app.include_router(ai.router)
 
 # Endpunkte für persistente fachbezogene Chatverläufe registrieren.
 app.include_router(chats.router)
+
+# Endpunkte für gespeicherte Lernkartensätze registrieren.
+app.include_router(flashcards.router)
 
 class QuestionRequest(BaseModel):
     question: str

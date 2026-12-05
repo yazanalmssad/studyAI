@@ -300,6 +300,286 @@ export async function regenerateDocumentSummary(
   return response.json();
 }
 
+export interface Flashcard {
+  id: number;
+  deck_id: number;
+  question: string;
+  answer: string;
+  pages: number[];
+  position: number;
+}
+
+export interface FlashcardDeck {
+  id: number;
+  document_id: number;
+  title: string;
+  card_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface FlashcardDeckDetail extends FlashcardDeck {
+  cards: Flashcard[];
+}
+
+async function getFlashcardError(response: Response, fallback: string) {
+  if (response.status === 401) {
+    return "Sitzung ungültig oder abgelaufen.";
+  }
+
+  try {
+    const body = (await response.json()) as { detail?: unknown };
+    return typeof body.detail === "string" ? body.detail : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+export async function getDocumentFlashcardDecks(
+  documentId: number,
+  token: string,
+): Promise<FlashcardDeck[]> {
+  const response = await fetch(
+    `${API_URL}/api/flashcards/document/${documentId}`,
+    { headers: authHeaders(token) },
+  );
+
+  if (!response.ok) {
+    throw new Error(
+      await getFlashcardError(response, "Lernkartensätze konnten nicht geladen werden."),
+    );
+  }
+
+  return response.json();
+}
+
+export async function getFlashcardDeck(
+  deckId: number,
+  token: string,
+): Promise<FlashcardDeckDetail> {
+  const response = await fetch(`${API_URL}/api/flashcards/${deckId}`, {
+    headers: authHeaders(token),
+  });
+
+  if (!response.ok) {
+    throw new Error(
+      await getFlashcardError(response, "Lernkartensatz konnte nicht geladen werden."),
+    );
+  }
+
+  return response.json();
+}
+
+export async function createFlashcardDeck(
+  documentId: number,
+  count: 5 | 10 | 20,
+  token: string,
+): Promise<FlashcardDeckDetail> {
+  const response = await fetch(`${API_URL}/api/flashcards/`, {
+    method: "POST",
+    headers: {
+      ...authHeaders(token),
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ document_id: documentId, count }),
+  });
+
+  if (!response.ok) {
+    throw new Error(
+      await getFlashcardError(response, "Lernkarten konnten nicht erstellt werden."),
+    );
+  }
+
+  return response.json();
+}
+
+export async function deleteFlashcardDeck(
+  deckId: number,
+  token: string,
+): Promise<void> {
+  const response = await fetch(`${API_URL}/api/flashcards/${deckId}`, {
+    method: "DELETE",
+    headers: authHeaders(token),
+  });
+
+  if (!response.ok) {
+    throw new Error(
+      await getFlashcardError(response, "Lernkartensatz konnte nicht gelöscht werden."),
+    );
+  }
+}
+
+export type StudySessionStatus = "active" | "completed" | "abandoned";
+export type StudySessionMode = "full" | "review";
+
+export interface StudySession {
+  id: number;
+  deck_id: number;
+  source_session_id: number | null;
+  mode: StudySessionMode;
+  status: StudySessionStatus;
+  started_at: string;
+  completed_at: string | null;
+  total_count: number;
+  answered_count: number;
+  known_count: number;
+  unknown_count: number;
+  progress_percent: number;
+  success_rate: number | null;
+}
+
+export interface StudySessionCard extends Flashcard {
+  known: boolean | null;
+  answered_at: string | null;
+}
+
+export interface StudySessionDetail extends StudySession {
+  cards: StudySessionCard[];
+}
+
+export async function getActiveStudySession(
+  deckId: number,
+  token: string,
+): Promise<StudySessionDetail | null> {
+  const response = await fetch(
+    `${API_URL}/api/flashcards/${deckId}/study-sessions/active`,
+    { headers: authHeaders(token) },
+  );
+
+  if (!response.ok) {
+    throw new Error(
+      await getFlashcardError(response, "Laufende Lernrunde konnte nicht geladen werden."),
+    );
+  }
+
+  return response.json();
+}
+
+export async function getStudySessions(
+  deckId: number,
+  token: string,
+): Promise<StudySession[]> {
+  const response = await fetch(
+    `${API_URL}/api/flashcards/${deckId}/study-sessions`,
+    { headers: authHeaders(token) },
+  );
+
+  if (!response.ok) {
+    throw new Error(
+      await getFlashcardError(response, "Lernhistorie konnte nicht geladen werden."),
+    );
+  }
+
+  return response.json();
+}
+
+export async function getStudySession(
+  sessionId: number,
+  token: string,
+): Promise<StudySessionDetail> {
+  const response = await fetch(
+    `${API_URL}/api/flashcards/study-sessions/${sessionId}`,
+    { headers: authHeaders(token) },
+  );
+
+  if (!response.ok) {
+    throw new Error(
+      await getFlashcardError(response, "Lernergebnis konnte nicht geladen werden."),
+    );
+  }
+
+  return response.json();
+}
+
+export async function startStudySession(
+  deckId: number,
+  token: string,
+  restartActive = false,
+): Promise<StudySessionDetail> {
+  const response = await fetch(
+    `${API_URL}/api/flashcards/${deckId}/study-sessions`,
+    {
+      method: "POST",
+      headers: {
+        ...authHeaders(token),
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ restart_active: restartActive }),
+    },
+  );
+
+  if (!response.ok) {
+    throw new Error(
+      await getFlashcardError(response, "Lernrunde konnte nicht gestartet werden."),
+    );
+  }
+
+  return response.json();
+}
+
+export async function answerStudyCard(
+  sessionId: number,
+  flashcardId: number,
+  known: boolean,
+  token: string,
+): Promise<StudySessionDetail> {
+  const response = await fetch(
+    `${API_URL}/api/flashcards/study-sessions/${sessionId}/answers`,
+    {
+      method: "POST",
+      headers: {
+        ...authHeaders(token),
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ flashcard_id: flashcardId, known }),
+    },
+  );
+
+  if (!response.ok) {
+    throw new Error(
+      await getFlashcardError(response, "Bewertung konnte nicht gespeichert werden."),
+    );
+  }
+
+  return response.json();
+}
+
+export async function completeStudySession(
+  sessionId: number,
+  token: string,
+): Promise<StudySessionDetail> {
+  const response = await fetch(
+    `${API_URL}/api/flashcards/study-sessions/${sessionId}/complete`,
+    { method: "POST", headers: authHeaders(token) },
+  );
+
+  if (!response.ok) {
+    throw new Error(
+      await getFlashcardError(response, "Lernrunde konnte nicht abgeschlossen werden."),
+    );
+  }
+
+  return response.json();
+}
+
+export async function repeatUnknownStudyCards(
+  sessionId: number,
+  token: string,
+): Promise<StudySessionDetail> {
+  const response = await fetch(
+    `${API_URL}/api/flashcards/study-sessions/${sessionId}/repeat`,
+    { method: "POST", headers: authHeaders(token) },
+  );
+
+  if (!response.ok) {
+    throw new Error(
+      await getFlashcardError(response, "Wiederholungsrunde konnte nicht gestartet werden."),
+    );
+  }
+
+  return response.json();
+}
+
 export interface ChatSource {
   chunk_id: number;
   document_id: number;

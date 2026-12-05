@@ -5,3 +5,7 @@ from app.models.document_chunk import DocumentChunk
 from .document_summary import DocumentSummary
 from .chat import Chat
 from .chat_message import ChatMessage
+from .flashcard_deck import FlashcardDeck
+from .flashcard import Flashcard
+from .flashcard_study_session import FlashcardStudySession
+from .flashcard_study_answer import FlashcardStudyAnswer

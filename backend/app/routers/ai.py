@@ -15,6 +15,11 @@ from app.models.document import Document
 from app.models.document_summary import DocumentSummary
 from app.models.subject import Subject
 from app.services.rag_service import answer_question, answer_subject_question
+from app.services.flashcard_service import (
+    InvalidFlashcardResponseError,
+    NoFlashcardContentError,
+    generate_flashcards,
+)
 from app.services.summarization_service import (
     NoDocumentChunksError,
     summarize_document,
@@ -97,6 +102,33 @@ class DocumentSummaryResponse(BaseModel):
     filename: str
     summary: str = Field(min_length=1)
     sources: list[DocumentSummarySource]
+
+
+class FlashcardRequest(BaseModel):
+    document_id: int = Field(gt=0)
+    count: int = Field(default=10, ge=5, le=20)
+
+
+class FlashcardResponseItem(BaseModel):
+    question: str = Field(min_length=3, max_length=500)
+    answer: str = Field(min_length=3, max_length=2_000)
+    pages: list[int] = Field(min_length=1, max_length=5)
+
+    @field_validator("pages")
+    @classmethod
+    def flashcard_pages_must_be_positive(cls, pages: list[int]) -> list[int]:
+        if any(page < 1 for page in pages):
+            raise ValueError("Seitenzahlen müssen positiv sein.")
+
+        return pages
+
+
+class FlashcardResponse(BaseModel):
+    document_id: int
+    filename: str
+    requested_count: int
+    generated_count: int
+    flashcards: list[FlashcardResponseItem]
 
 
 def _get_owned_document(
@@ -261,6 +293,74 @@ def ask_document(
             raise HTTPException(
                 status_code=502,
                 detail="Die RAG-Antwort konnte nicht erstellt werden.",
+            )
+
+
+@router.post(
+    "/generate-flashcards",
+    response_model=FlashcardResponse,
+)
+def generate_document_flashcards(
+    request: FlashcardRequest,
+    current_user=Depends(get_current_user),
+):
+    """Generiert Lernkarten aus einem eigenen, fertig verarbeiteten PDF."""
+
+    with Session(engine) as db:
+        document = _get_owned_document(
+            db=db,
+            document_id=request.document_id,
+            user_id=current_user.id,
+        )
+
+        if document is None:
+            raise HTTPException(
+                status_code=404,
+                detail="Dokument nicht gefunden.",
+            )
+
+        if document.processing_status != "completed":
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "Das Dokument ist noch nicht vollständig verarbeitet."
+                ),
+            )
+
+        try:
+            flashcards = generate_flashcards(
+                db=db,
+                document_id=document.id,
+                requested_count=request.count,
+            )
+
+            return FlashcardResponse(
+                document_id=document.id,
+                filename=document.filename,
+                requested_count=request.count,
+                generated_count=len(flashcards),
+                flashcards=flashcards,
+            )
+
+        except NoFlashcardContentError:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "Für dieses Dokument sind keine verarbeitbaren "
+                    "Textabschnitte vorhanden."
+                ),
+            )
+
+        except APIError:
+            raise HTTPException(
+                status_code=503,
+                detail="Gemini ist derzeit nicht verfügbar.",
+            )
+
+        except InvalidFlashcardResponseError:
+            raise HTTPException(
+                status_code=502,
+                detail="Gemini konnte keine gültigen Lernkarten erzeugen.",
             )
 
 

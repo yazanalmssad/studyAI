@@ -1,5 +1,6 @@
 import {
   BookOpen,
+  BrainCircuit,
   ChevronDown,
   ChevronUp,
   FileText,
@@ -57,13 +58,14 @@ const ChatSection = lazy(() => import("@/components/ChatSection"));
 const DocumentSummariesSection = lazy(
   () => import("@/components/DocumentSummariesSection"),
 );
+const FlashcardsSection = lazy(() => import("@/components/FlashcardsSection"));
 
 export default function SubjectsPage({ token }: SubjectsPageProps) {
   const [subjects, setSubjects] = useState<Subject[]>([]);
   const [newName, setNewName] = useState("");
   const [selectedSubjectId, setSelectedSubjectId] = useState<number | null>(null);
   const [activeSubjectView, setActiveSubjectView] = useState<
-    "documents" | "chat" | "summaries"
+    "documents" | "chat" | "summaries" | "flashcards"
   >("documents");
   const [renameTarget, setRenameTarget] = useState<Subject | null>(null);
   const [renameName, setRenameName] = useState("");
@@ -345,7 +347,7 @@ export default function SubjectsPage({ token }: SubjectsPageProps) {
                       <div
                         role="tablist"
                         aria-label={`Bereiche für ${subject.name}`}
-                        className="mb-5 grid w-full grid-cols-3 rounded-xl border bg-white p-1 sm:w-fit sm:min-w-[30rem]"
+                        className="mb-5 grid w-full grid-cols-4 rounded-xl border bg-white p-1 lg:w-fit lg:min-w-[40rem]"
                       >
                         <button
                           type="button"
@@ -353,14 +355,15 @@ export default function SubjectsPage({ token }: SubjectsPageProps) {
                           aria-selected={activeSubjectView === "documents"}
                           onClick={() => setActiveSubjectView("documents")}
                           className={cn(
-                            "flex items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-sm font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500",
+                            "flex min-w-0 items-center justify-center gap-1.5 rounded-lg px-2 py-2.5 text-sm font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 sm:gap-2 sm:px-4",
                             activeSubjectView === "documents"
                               ? "bg-blue-600 text-white shadow-sm"
                               : "text-slate-600 hover:bg-slate-100 hover:text-slate-900",
                           )}
                         >
                           <FileText className="size-4" aria-hidden="true" />
-                          Unterlagen
+                          <span className="hidden sm:inline">Unterlagen</span>
+                          <span className="sm:hidden">PDFs</span>
                         </button>
                         <button
                           type="button"
@@ -368,14 +371,15 @@ export default function SubjectsPage({ token }: SubjectsPageProps) {
                           aria-selected={activeSubjectView === "chat"}
                           onClick={() => setActiveSubjectView("chat")}
                           className={cn(
-                            "flex items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-sm font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500",
+                            "flex min-w-0 items-center justify-center gap-1.5 rounded-lg px-2 py-2.5 text-sm font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 sm:gap-2 sm:px-4",
                             activeSubjectView === "chat"
                               ? "bg-blue-600 text-white shadow-sm"
                               : "text-slate-600 hover:bg-slate-100 hover:text-slate-900",
                           )}
                         >
                           <MessageSquareText className="size-4" aria-hidden="true" />
-                          KI-Chat
+                          <span className="hidden sm:inline">KI-Chat</span>
+                          <span className="sm:hidden">Chat</span>
                         </button>
                         <button
                           type="button"
@@ -383,7 +387,7 @@ export default function SubjectsPage({ token }: SubjectsPageProps) {
                           aria-selected={activeSubjectView === "summaries"}
                           onClick={() => setActiveSubjectView("summaries")}
                           className={cn(
-                            "flex items-center justify-center gap-2 rounded-lg px-3 py-2.5 text-sm font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 sm:px-4",
+                            "flex min-w-0 items-center justify-center gap-1.5 rounded-lg px-2 py-2.5 text-sm font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 sm:gap-2 sm:px-4",
                             activeSubjectView === "summaries"
                               ? "bg-blue-600 text-white shadow-sm"
                               : "text-slate-600 hover:bg-slate-100 hover:text-slate-900",
@@ -391,7 +395,23 @@ export default function SubjectsPage({ token }: SubjectsPageProps) {
                         >
                           <NotebookTabs className="size-4" aria-hidden="true" />
                           <span className="hidden sm:inline">Zusammenfassungen</span>
-                          <span className="sm:hidden">Zusammenf.</span>
+                          <span className="sm:hidden">Zus.</span>
+                        </button>
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={activeSubjectView === "flashcards"}
+                          onClick={() => setActiveSubjectView("flashcards")}
+                          className={cn(
+                            "flex min-w-0 items-center justify-center gap-1.5 rounded-lg px-2 py-2.5 text-sm font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 sm:gap-2 sm:px-4",
+                            activeSubjectView === "flashcards"
+                              ? "bg-blue-600 text-white shadow-sm"
+                              : "text-slate-600 hover:bg-slate-100 hover:text-slate-900",
+                          )}
+                        >
+                          <BrainCircuit className="size-4" aria-hidden="true" />
+                          <span className="hidden sm:inline">Lernkarten</span>
+                          <span className="sm:hidden">Karten</span>
                         </button>
                       </div>
 
@@ -421,7 +441,7 @@ export default function SubjectsPage({ token }: SubjectsPageProps) {
                             />
                           </Suspense>
                         </div>
-                      ) : (
+                      ) : activeSubjectView === "summaries" ? (
                         <div role="tabpanel" aria-label="Zusammenfassungen">
                           <Suspense
                             fallback={
@@ -432,6 +452,24 @@ export default function SubjectsPage({ token }: SubjectsPageProps) {
                             }
                           >
                             <DocumentSummariesSection
+                              key={subject.id}
+                              subjectId={subject.id}
+                              subjectName={subject.name}
+                              token={token}
+                            />
+                          </Suspense>
+                        </div>
+                      ) : (
+                        <div role="tabpanel" aria-label="Lernkarten">
+                          <Suspense
+                            fallback={
+                              <div className="grid min-h-96 place-items-center rounded-xl border bg-white">
+                                <Loader2 className="size-6 animate-spin text-blue-600" aria-hidden="true" />
+                                <span className="sr-only">Lernkarten werden geladen</span>
+                              </div>
+                            }
+                          >
+                            <FlashcardsSection
                               key={subject.id}
                               subjectId={subject.id}
                               subjectName={subject.name}
