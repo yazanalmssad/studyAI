@@ -1,5 +1,6 @@
 import {
   ArrowLeft,
+  Award,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
@@ -26,17 +27,22 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { buttonVariants } from "@/components/ui/button-variants";
+import MarkdownContent from "@/components/MarkdownContent";
 import { cn } from "@/lib/utils";
 import {
   createExam,
   deleteExam,
   getExam,
+  getExamGrade,
   getSubjectExams,
+  gradeExam,
   saveExamAnswer,
   submitExam,
   type ExamAnswerInput,
   type ExamDetail,
   type ExamDifficulty,
+  type ExamGrade,
+  type ExamQuestionGrade,
   type ExamQuestion,
   type ExamQuestionType,
   type ExamSummary,
@@ -94,6 +100,8 @@ export default function ExamSection({
 }: ExamSectionProps) {
   const mountedRef = useRef(true);
   const actionInFlightRef = useRef(false);
+  const gradingInFlightRef = useRef(false);
+  const gradeRequestRef = useRef(0);
   const examRef = useRef<ExamDetail | null>(null);
   const answersRef = useRef<Record<number, LocalAnswer>>({});
   const saveStatusRef = useRef<Record<number, SaveStatus>>({});
@@ -121,6 +129,9 @@ export default function ExamSection({
   const [openingId, setOpeningId] = useState<number | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [examGrade, setExamGrade] = useState<ExamGrade | null>(null);
+  const [gradeLoading, setGradeLoading] = useState(false);
+  const [grading, setGrading] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<ExamSummary | null>(null);
   const [submitDialogOpen, setSubmitDialogOpen] = useState(false);
   const [error, setError] = useState("");
@@ -147,6 +158,7 @@ export default function ExamSection({
   }
 
   function initializeExam(exam: ExamDetail) {
+    gradeRequestRef.current += 1;
     const loadedAnswers = Object.fromEntries(
       exam.questions.map((question) => [question.id, initialAnswer(question)]),
     );
@@ -167,7 +179,47 @@ export default function ExamSection({
     setAnswers(loadedAnswers);
     setSaveStatuses(statuses);
     setQuestionIndex(0);
+    setExamGrade(null);
+    setGradeLoading(false);
+    setGrading(false);
     setError("");
+  }
+
+  async function loadStoredGrade(examId: number) {
+    const requestId = ++gradeRequestRef.current;
+    setGradeLoading(true);
+
+    try {
+      const loadedGrade = await getExamGrade(examId, token);
+
+      if (
+        mountedRef.current
+        && gradeRequestRef.current === requestId
+        && examRef.current?.id === examId
+      ) {
+        setExamGrade(loadedGrade);
+      }
+    } catch (gradeError) {
+      if (
+        mountedRef.current
+        && gradeRequestRef.current === requestId
+        && examRef.current?.id === examId
+      ) {
+        setError(
+          gradeError instanceof Error
+            ? gradeError.message
+            : "Bewertung konnte nicht geladen werden.",
+        );
+      }
+    } finally {
+      if (
+        mountedRef.current
+        && gradeRequestRef.current === requestId
+        && examRef.current?.id === examId
+      ) {
+        setGradeLoading(false);
+      }
+    }
   }
 
   async function loadExamList() {
@@ -213,6 +265,7 @@ export default function ExamSection({
     return () => {
       active = false;
       mountedRef.current = false;
+      gradeRequestRef.current += 1;
 
       for (const timer of debounceTimers.values()) {
         clearTimeout(timer);
@@ -425,7 +478,13 @@ export default function ExamSection({
 
     try {
       const loaded = await getExam(examId, token);
-      if (mountedRef.current) initializeExam(loaded);
+      if (mountedRef.current) {
+        initializeExam(loaded);
+
+        if (loaded.status === "submitted") {
+          await loadStoredGrade(loaded.id);
+        }
+      }
     } catch (openError) {
       if (mountedRef.current) {
         setError(
@@ -449,7 +508,10 @@ export default function ExamSection({
     if (!saved) return;
 
     examRef.current = null;
+    gradeRequestRef.current += 1;
     setActiveExam(null);
+    setExamGrade(null);
+    setGradeLoading(false);
     setQuestionIndex(0);
     await loadExamList();
   }
@@ -512,6 +574,58 @@ export default function ExamSection({
     }
   }
 
+  async function handleGrade() {
+    const exam = examRef.current;
+
+    if (
+      !exam
+      || exam.status !== "submitted"
+      || gradingInFlightRef.current
+      || actionInFlightRef.current
+    ) return;
+
+    const requestId = ++gradeRequestRef.current;
+    gradingInFlightRef.current = true;
+    actionInFlightRef.current = true;
+    setGrading(true);
+    setError("");
+
+    try {
+      const createdGrade = await gradeExam(exam.id, token);
+
+      if (
+        mountedRef.current
+        && gradeRequestRef.current === requestId
+        && examRef.current?.id === exam.id
+      ) {
+        setExamGrade(createdGrade);
+      }
+    } catch (gradeError) {
+      if (
+        mountedRef.current
+        && gradeRequestRef.current === requestId
+        && examRef.current?.id === exam.id
+      ) {
+        setError(
+          gradeError instanceof Error
+            ? gradeError.message
+            : "Klausur konnte nicht bewertet werden.",
+        );
+      }
+    } finally {
+      gradingInFlightRef.current = false;
+      actionInFlightRef.current = false;
+
+      if (
+        mountedRef.current
+        && gradeRequestRef.current === requestId
+        && examRef.current?.id === exam.id
+      ) {
+        setGrading(false);
+      }
+    }
+  }
+
   async function handleDelete() {
     if (!deleteTarget || actionInFlightRef.current) return;
     actionInFlightRef.current = true;
@@ -553,6 +667,15 @@ export default function ExamSection({
         <Loader2 className="size-7 animate-spin text-blue-600" aria-hidden="true" />
         <span className="sr-only">Klausuren werden geladen</span>
       </div>
+    );
+  }
+
+  if (activeExam && examGrade) {
+    return (
+      <ExamGradeResults
+        grade={examGrade}
+        onBack={() => void returnToOverview()}
+      />
     );
   }
 
@@ -600,8 +723,28 @@ export default function ExamSection({
         )}
 
         {readOnly && (
-          <div className="border-b border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-800">
-            Die Klausur wurde abgegeben und ist schreibgeschützt. Die automatische Bewertung wird in einem späteren Schritt ergänzt.
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-900 sm:px-6">
+            <div>
+              <p className="font-medium">Die Klausur wurde abgegeben und ist schreibgeschützt.</p>
+              <p className="mt-0.5 text-xs text-blue-700">
+                Starte die Bewertung, um Punkte, Musterlösungen und persönliches Feedback zu erhalten.
+              </p>
+            </div>
+            {gradeLoading ? (
+              <span className="flex items-center gap-2 text-sm font-medium" role="status">
+                <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+                Bewertung wird geprüft …
+              </span>
+            ) : (
+              <Button onClick={() => void handleGrade()} disabled={grading}>
+                {grading ? (
+                  <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Award className="size-4" aria-hidden="true" />
+                )}
+                {grading ? "Klausur wird bewertet …" : "Klausur bewerten"}
+              </Button>
+            )}
           </div>
         )}
 
@@ -918,6 +1061,217 @@ export default function ExamSection({
         </AlertDialogContent>
       </AlertDialog>
     </section>
+  );
+}
+
+function formatPoints(value: number) {
+  return new Intl.NumberFormat("de-DE", {
+    maximumFractionDigits: 2,
+  }).format(value);
+}
+
+function ExamGradeResults({
+  grade,
+  onBack,
+}: {
+  grade: ExamGrade;
+  onBack: () => void;
+}) {
+  const percentage = Math.max(0, Math.min(100, grade.percentage));
+
+  return (
+    <section className="overflow-hidden rounded-xl border bg-white shadow-sm">
+      <header className="border-b bg-slate-50 px-4 py-4 sm:px-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex min-w-0 items-center gap-3">
+            <Button variant="ghost" size="icon-sm" onClick={onBack} aria-label="Zur Klausurübersicht">
+              <ArrowLeft className="size-4" aria-hidden="true" />
+            </Button>
+            <div className="min-w-0">
+              <h4 className="truncate font-semibold text-slate-950">{grade.title}</h4>
+              <p className="mt-0.5 text-xs text-slate-500">
+                Bewertet am {formatExamDate(grade.graded_at)}
+              </p>
+            </div>
+          </div>
+          <span className="rounded-full bg-emerald-100 px-3 py-1 text-xs font-semibold text-emerald-700">
+            Bewertung abgeschlossen
+          </span>
+        </div>
+      </header>
+
+      <div className="p-4 sm:p-6">
+        <div className="rounded-2xl border border-blue-200 bg-blue-50 p-5 sm:p-6">
+          <div className="flex flex-wrap items-start justify-between gap-5">
+            <div>
+              <div className="flex items-center gap-2 text-blue-800">
+                <Award className="size-5" aria-hidden="true" />
+                <h5 className="font-semibold">Gesamtergebnis</h5>
+              </div>
+              <p className="mt-3 text-3xl font-bold tracking-tight text-slate-950">
+                {formatPoints(grade.awarded_points)} von {formatPoints(grade.max_points)} Punkten
+              </p>
+            </div>
+            <div className="rounded-xl bg-white px-5 py-3 text-center shadow-sm ring-1 ring-blue-100">
+              <p className="text-3xl font-bold text-blue-700">{formatPoints(grade.percentage)} %</p>
+              <p className="mt-1 text-xs font-medium text-slate-500">
+                {grade.graded_question_count} Fragen bewertet
+              </p>
+            </div>
+          </div>
+          <div className="mt-5 h-2.5 overflow-hidden rounded-full bg-blue-100" aria-label={`${formatPoints(grade.percentage)} Prozent erreicht`}>
+            <div className="h-full rounded-full bg-blue-600" style={{ width: `${percentage}%` }} />
+          </div>
+        </div>
+
+        <div className="mt-6 space-y-5">
+          {grade.questions.map((question, index) => (
+            <QuestionGradeCard key={question.question_id} question={question} index={index} />
+          ))}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function QuestionGradeCard({
+  question,
+  index,
+}: {
+  question: ExamQuestionGrade;
+  index: number;
+}) {
+  const selectedAnswers = new Set(question.student_answer.selected_answers);
+  const correctAnswers = new Set(question.correct_answers);
+
+  return (
+    <article className="overflow-hidden rounded-xl border bg-white">
+      <header className="flex flex-wrap items-start justify-between gap-3 border-b bg-slate-50 px-4 py-4 sm:px-5">
+        <div className="min-w-0">
+          <p className="text-xs font-semibold uppercase tracking-wide text-blue-700">
+            Frage {index + 1} · {questionTypeLabels[question.type]}
+          </p>
+          <h6 className="mt-2 font-semibold leading-6 text-slate-950">{question.question}</h6>
+        </div>
+        <span className="shrink-0 rounded-full bg-blue-100 px-3 py-1 text-sm font-bold text-blue-800">
+          {formatPoints(question.awarded_points)} / {formatPoints(question.max_points)} Punkte
+        </span>
+      </header>
+
+      <div className="space-y-5 p-4 sm:p-5">
+        {question.type === "open" ? (
+          <div className="grid gap-4 lg:grid-cols-2">
+            <ResultTextBlock
+              title="Deine Antwort"
+              content={question.student_answer.text_answer?.trim() || "Nicht beantwortet."}
+            />
+            <ResultTextBlock title="Musterlösung" content={question.sample_answer} accent />
+          </div>
+        ) : (
+          <div>
+            <p className="text-sm font-semibold text-slate-800">Antwortoptionen</p>
+            <div className="mt-3 space-y-2">
+              {question.options.map((option, optionIndex) => {
+                const selected = selectedAnswers.has(optionIndex);
+                const correct = correctAnswers.has(optionIndex);
+
+                return (
+                  <div
+                    key={optionIndex}
+                    className={cn(
+                      "flex flex-wrap items-start justify-between gap-2 rounded-lg border px-3 py-3 text-sm",
+                      correct
+                        ? "border-emerald-200 bg-emerald-50 text-emerald-950"
+                        : selected
+                          ? "border-red-200 bg-red-50 text-red-900"
+                          : "border-slate-200 text-slate-600",
+                    )}
+                  >
+                    <span>
+                      <span className="mr-2 font-semibold">{String.fromCharCode(65 + optionIndex)}.</span>
+                      {option}
+                    </span>
+                    <span className="flex flex-wrap gap-1.5">
+                      {correct && <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-semibold text-emerald-700">Richtig</span>}
+                      {selected && <span className={cn("rounded-full px-2 py-0.5 text-xs font-semibold", correct ? "bg-blue-100 text-blue-700" : "bg-red-100 text-red-700")}>Deine Auswahl</span>}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+            {selectedAnswers.size === 0 && (
+              <p className="mt-2 text-xs text-slate-500">Du hast keine Antwort ausgewählt.</p>
+            )}
+            <div className="mt-4 rounded-lg border border-emerald-200 bg-emerald-50/60 p-3">
+              <p className="text-xs font-semibold uppercase tracking-wide text-emerald-700">Musterlösung</p>
+              <MarkdownContent content={question.sample_answer} className="mt-1 text-sm text-slate-700" />
+            </div>
+          </div>
+        )}
+
+        <div className="rounded-lg border border-blue-200 bg-blue-50/60 p-4">
+          <p className="text-xs font-semibold uppercase tracking-wide text-blue-700">Feedback</p>
+          <MarkdownContent content={question.feedback} className="mt-1 text-sm text-slate-700" />
+        </div>
+
+        {(question.strengths.length > 0 || question.improvements.length > 0) && (
+          <div className="grid gap-4 md:grid-cols-2">
+            {question.strengths.length > 0 && (
+              <FeedbackList title="Stärken" items={question.strengths} tone="positive" />
+            )}
+            {question.improvements.length > 0 && (
+              <FeedbackList title="Verbesserungsmöglichkeiten" items={question.improvements} tone="neutral" />
+            )}
+          </div>
+        )}
+
+        {question.sources.length > 0 && (
+          <div className="flex flex-wrap gap-2 border-t pt-4 text-xs text-slate-500">
+            {question.sources.map((source) => (
+              <span key={`${source.document_id}-${source.filename}-${source.pages.join("-")}`} className="rounded-full border bg-slate-50 px-2.5 py-1">
+                {source.filename} · S. {source.pages.join(", ")}
+              </span>
+            ))}
+          </div>
+        )}
+      </div>
+    </article>
+  );
+}
+
+function ResultTextBlock({
+  title,
+  content,
+  accent = false,
+}: {
+  title: string;
+  content: string;
+  accent?: boolean;
+}) {
+  return (
+    <div className={cn("rounded-lg border p-4", accent ? "border-emerald-200 bg-emerald-50/60" : "bg-slate-50")}>
+      <p className={cn("text-xs font-semibold uppercase tracking-wide", accent ? "text-emerald-700" : "text-slate-500")}>{title}</p>
+      <MarkdownContent content={content} className="mt-1 text-sm text-slate-700" />
+    </div>
+  );
+}
+
+function FeedbackList({
+  title,
+  items,
+  tone,
+}: {
+  title: string;
+  items: string[];
+  tone: "positive" | "neutral";
+}) {
+  return (
+    <div className={cn("rounded-lg border p-4", tone === "positive" ? "border-emerald-200 bg-emerald-50/60" : "border-amber-200 bg-amber-50/60")}>
+      <p className={cn("text-sm font-semibold", tone === "positive" ? "text-emerald-800" : "text-amber-800")}>{title}</p>
+      <ul className="mt-2 list-disc space-y-1 pl-5 text-sm leading-6 text-slate-700">
+        {items.map((item, index) => <li key={`${index}-${item}`}>{item}</li>)}
+      </ul>
+    </div>
   );
 }
 

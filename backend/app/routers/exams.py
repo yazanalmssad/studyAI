@@ -20,6 +20,7 @@ from app.schemas.exam import (
     ExamAnswerUpdate,
     ExamCreateRequest,
     ExamDetailResponse,
+    ExamGradeResponse,
     ExamSource,
     ExamSummaryResponse,
     StoredExamQuestionPublic,
@@ -28,6 +29,17 @@ from app.services.exam_generation_service import (
     InvalidExamResponseError,
     NoExamContentError,
     generate_exam,
+)
+from app.services.exam_grading_service import (
+    ExamNotSubmittedError,
+    InvalidExamGradeResponseError,
+    grade_exam,
+)
+from app.services.exam_grade_persistence_service import (
+    InvalidStoredExamGradeError,
+    build_exam_grade_response,
+    get_exam_grade_record,
+    save_exam_grade,
 )
 
 
@@ -405,6 +417,126 @@ def submit_exam(
         raise
 
     return _exam_detail(db, exam)
+
+
+def _require_submitted_exam(exam: Exam) -> None:
+    if exam.status != "submitted":
+        raise HTTPException(
+            status_code=409,
+            detail="Die Klausur muss vor der Bewertung abgegeben werden.",
+        )
+
+
+def _create_or_get_exam_grade(
+    exam_id: int,
+    db: Session,
+    current_user: User,
+) -> ExamGradeResponse:
+    """Serialisiert die einmalige Bewertung und speichert sie atomar."""
+
+    # Der enge Lock auf genau eine Klausur verhindert, dass parallele
+    # Erstbewertungen doppelte Gemini-Aufrufe oder Datensätze erzeugen.
+    exam = _get_owned_exam(db, exam_id, current_user.id, for_update=True)
+    _require_submitted_exam(exam)
+    stored_grade = get_exam_grade_record(db, exam.id)
+
+    if stored_grade is not None:
+        return build_exam_grade_response(db, exam, stored_grade)
+
+    try:
+        result = grade_exam(db, exam)
+        stored_grade = save_exam_grade(db, exam, result)
+        response = build_exam_grade_response(db, exam, stored_grade)
+        db.commit()
+        return response
+    except ExamNotSubmittedError as error:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="Die Klausur muss vor der Bewertung abgegeben werden.",
+        ) from error
+    except APIError as error:
+        db.rollback()
+        raise HTTPException(
+            status_code=503,
+            detail="Gemini ist derzeit nicht verfügbar.",
+        ) from error
+    except InvalidExamGradeResponseError as error:
+        db.rollback()
+        raise HTTPException(
+            status_code=502,
+            detail="Gemini konnte keine gültige Klausurbewertung erzeugen.",
+        ) from error
+    except IntegrityError as error:
+        db.rollback()
+        # Der Unique-Constraint bleibt die letzte Absicherung, falls ein
+        # Datenbanktreiber den Row-Lock nicht wie PostgreSQL serialisiert.
+        existing = get_exam_grade_record(db, exam_id)
+
+        if existing is not None:
+            exam = _get_owned_exam(db, exam_id, current_user.id)
+            return build_exam_grade_response(db, exam, existing)
+
+        raise HTTPException(
+            status_code=409,
+            detail="Die Klausurbewertung wurde gleichzeitig erstellt.",
+        ) from error
+    except SQLAlchemyError:
+        db.rollback()
+        raise
+
+
+@router.post("/{exam_id}/grade", response_model=ExamGradeResponse)
+def create_exam_grade(
+    exam_id: int,
+    db: DbSession,
+    current_user: CurrentUser,
+):
+    """Erstellt eine Bewertung einmalig oder liefert das gespeicherte Ergebnis."""
+
+    return _create_or_get_exam_grade(exam_id, db, current_user)
+
+
+@router.get("/{exam_id}/grade", response_model=ExamGradeResponse)
+def get_exam_grade(
+    exam_id: int,
+    db: DbSession,
+    current_user: CurrentUser,
+):
+    """Lädt ausschließlich eine bereits gespeicherte Bewertung."""
+
+    exam = _get_owned_exam(db, exam_id, current_user.id)
+    _require_submitted_exam(exam)
+    stored_grade = get_exam_grade_record(db, exam.id)
+
+    if stored_grade is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Für diese Klausur ist noch keine Bewertung vorhanden.",
+        )
+
+    try:
+        return build_exam_grade_response(db, exam, stored_grade)
+    except InvalidStoredExamGradeError as error:
+        raise HTTPException(
+            status_code=500,
+            detail="Die gespeicherte Klausurbewertung ist unvollständig.",
+        ) from error
+
+
+@router.post(
+    "/{exam_id}/grade-preview",
+    response_model=ExamGradeResponse,
+    deprecated=True,
+)
+def grade_exam_preview(
+    exam_id: int,
+    db: DbSession,
+    current_user: CurrentUser,
+):
+    """Kompatibilitätsalias: bewertet ebenfalls persistent und idempotent."""
+
+    return _create_or_get_exam_grade(exam_id, db, current_user)
 
 
 @router.delete("/{exam_id}", status_code=status.HTTP_204_NO_CONTENT)

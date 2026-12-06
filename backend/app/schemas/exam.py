@@ -211,3 +211,39 @@ class ExamSummaryResponse(BaseModel):
 
 class ExamDetailResponse(ExamSummaryResponse):
     questions: list[StoredExamQuestionPublic]
+
+
+class ExamGradingStudentAnswer(BaseModel):
+    selected_answers: list[int]
+    text_answer: str | None
+
+
+class ExamQuestionGradeResponse(BaseModel):
+    question_id: int
+    type: ExamQuestionType
+    question: str
+    options: list[str]
+    student_answer: ExamGradingStudentAnswer
+    correct_answers: list[int]
+    sample_answer: str
+    awarded_points: float = Field(ge=0)
+    max_points: int = Field(gt=0)
+    feedback: str = Field(min_length=1, max_length=4_000)
+    strengths: list[str] = Field(default_factory=list, max_length=20)
+    improvements: list[str] = Field(default_factory=list, max_length=20)
+    sources: list[ExamSource]
+
+
+class ExamGradePreviewResponse(BaseModel):
+    exam_id: int
+    awarded_points: float = Field(ge=0)
+    max_points: int = Field(gt=0)
+    percentage: float = Field(ge=0, le=100)
+    graded_question_count: int = Field(ge=0)
+    questions: list[ExamQuestionGradeResponse]
+
+
+class ExamGradeResponse(ExamGradePreviewResponse):
+    grade_id: int
+    title: str
+    graded_at: datetime

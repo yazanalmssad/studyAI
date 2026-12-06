@@ -638,6 +638,39 @@ export interface ExamAnswerInput {
   text_answer: string | null;
 }
 
+export interface ExamGradeStudentAnswer {
+  selected_answers: number[];
+  text_answer: string | null;
+}
+
+export interface ExamQuestionGrade {
+  question_id: number;
+  type: ExamQuestionType;
+  question: string;
+  options: string[];
+  student_answer: ExamGradeStudentAnswer;
+  correct_answers: number[];
+  sample_answer: string;
+  awarded_points: number;
+  max_points: number;
+  feedback: string;
+  strengths: string[];
+  improvements: string[];
+  sources: ExamSource[];
+}
+
+export interface ExamGrade {
+  grade_id: number;
+  exam_id: number;
+  title: string;
+  graded_at: string;
+  awarded_points: number;
+  max_points: number;
+  percentage: number;
+  graded_question_count: number;
+  questions: ExamQuestionGrade[];
+}
+
 async function getExamError(response: Response, fallback: string) {
   if (response.status === 401) {
     return "Sitzung ungültig oder abgelaufen.";
@@ -746,6 +779,51 @@ export async function submitExam(
   if (!response.ok) {
     throw new Error(
       await getExamError(response, "Klausur konnte nicht abgegeben werden."),
+    );
+  }
+
+  return response.json();
+}
+
+export async function getExamGrade(
+  examId: number,
+  token: string,
+): Promise<ExamGrade | null> {
+  const response = await fetch(`${API_URL}/api/exams/${examId}/grade`, {
+    headers: authHeaders(token),
+  });
+
+  if (response.status === 404) {
+    const message = await getExamError(response, "Bewertung nicht gefunden.");
+
+    if (message === "Für diese Klausur ist noch keine Bewertung vorhanden.") {
+      return null;
+    }
+
+    throw new Error(message);
+  }
+
+  if (!response.ok) {
+    throw new Error(
+      await getExamError(response, "Bewertung konnte nicht geladen werden."),
+    );
+  }
+
+  return response.json();
+}
+
+export async function gradeExam(
+  examId: number,
+  token: string,
+): Promise<ExamGrade> {
+  const response = await fetch(`${API_URL}/api/exams/${examId}/grade`, {
+    method: "POST",
+    headers: authHeaders(token),
+  });
+
+  if (!response.ok) {
+    throw new Error(
+      await getExamError(response, "Klausur konnte nicht bewertet werden."),
     );
   }
 

@@ -12,3 +12,5 @@ from .flashcard_study_answer import FlashcardStudyAnswer
 from .exam import Exam
 from .exam_question import ExamQuestion
 from .exam_answer import ExamAnswer
+from .exam_grade import ExamGrade
+from .exam_question_grade import ExamQuestionGrade
