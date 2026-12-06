@@ -580,6 +580,194 @@ export async function repeatUnknownStudyCards(
   return response.json();
 }
 
+export type ExamQuestionType = "single_choice" | "multiple_choice" | "open";
+export type ExamDifficulty = "easy" | "medium" | "hard";
+export type ExamStatus = "in_progress" | "submitted";
+
+export interface ExamSource {
+  document_id: number;
+  filename: string;
+  pages: number[];
+}
+
+export interface ExamAnswer {
+  id: number;
+  exam_question_id: number;
+  selected_answers: number[];
+  text_answer: string | null;
+  updated_at: string;
+}
+
+export interface ExamQuestion {
+  id: number;
+  position: number;
+  type: ExamQuestionType;
+  question: string;
+  difficulty: ExamDifficulty;
+  options: string[];
+  max_points: number;
+  sources: ExamSource[];
+  answer: ExamAnswer | null;
+}
+
+export interface ExamSummary {
+  id: number;
+  subject_id: number;
+  title: string;
+  difficulty: ExamDifficulty;
+  status: ExamStatus;
+  question_count: number;
+  answered_count: number;
+  created_at: string;
+  submitted_at: string | null;
+}
+
+export interface ExamDetail extends ExamSummary {
+  questions: ExamQuestion[];
+}
+
+export interface ExamConfiguration {
+  subject_id: number;
+  question_count: 5 | 10 | 15 | 20;
+  difficulty: ExamDifficulty;
+  question_types: ExamQuestionType[];
+}
+
+export interface ExamAnswerInput {
+  selected_answers: number[];
+  text_answer: string | null;
+}
+
+async function getExamError(response: Response, fallback: string) {
+  if (response.status === 401) {
+    return "Sitzung ungültig oder abgelaufen.";
+  }
+
+  try {
+    const body = (await response.json()) as { detail?: unknown };
+    return typeof body.detail === "string" ? body.detail : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+export async function createExam(
+  configuration: ExamConfiguration,
+  token: string,
+): Promise<ExamDetail> {
+  const response = await fetch(`${API_URL}/api/exams/`, {
+    method: "POST",
+    headers: {
+      ...authHeaders(token),
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(configuration),
+  });
+
+  if (!response.ok) {
+    throw new Error(
+      await getExamError(response, "Klausur konnte nicht erstellt werden."),
+    );
+  }
+
+  return response.json();
+}
+
+export async function getSubjectExams(
+  subjectId: number,
+  token: string,
+): Promise<ExamSummary[]> {
+  const response = await fetch(`${API_URL}/api/exams/subject/${subjectId}`, {
+    headers: authHeaders(token),
+  });
+
+  if (!response.ok) {
+    throw new Error(
+      await getExamError(response, "Klausuren konnten nicht geladen werden."),
+    );
+  }
+
+  return response.json();
+}
+
+export async function getExam(
+  examId: number,
+  token: string,
+): Promise<ExamDetail> {
+  const response = await fetch(`${API_URL}/api/exams/${examId}`, {
+    headers: authHeaders(token),
+  });
+
+  if (!response.ok) {
+    throw new Error(
+      await getExamError(response, "Klausur konnte nicht geladen werden."),
+    );
+  }
+
+  return response.json();
+}
+
+export async function saveExamAnswer(
+  examId: number,
+  questionId: number,
+  answer: ExamAnswerInput,
+  token: string,
+): Promise<ExamAnswer> {
+  const response = await fetch(
+    `${API_URL}/api/exams/${examId}/answers/${questionId}`,
+    {
+      method: "PUT",
+      headers: {
+        ...authHeaders(token),
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(answer),
+    },
+  );
+
+  if (!response.ok) {
+    throw new Error(
+      await getExamError(response, "Antwort konnte nicht gespeichert werden."),
+    );
+  }
+
+  return response.json();
+}
+
+export async function submitExam(
+  examId: number,
+  token: string,
+): Promise<ExamDetail> {
+  const response = await fetch(`${API_URL}/api/exams/${examId}/submit`, {
+    method: "POST",
+    headers: authHeaders(token),
+  });
+
+  if (!response.ok) {
+    throw new Error(
+      await getExamError(response, "Klausur konnte nicht abgegeben werden."),
+    );
+  }
+
+  return response.json();
+}
+
+export async function deleteExam(
+  examId: number,
+  token: string,
+): Promise<void> {
+  const response = await fetch(`${API_URL}/api/exams/${examId}`, {
+    method: "DELETE",
+    headers: authHeaders(token),
+  });
+
+  if (!response.ok) {
+    throw new Error(
+      await getExamError(response, "Klausur konnte nicht gelöscht werden."),
+    );
+  }
+}
+
 export interface ChatSource {
   chunk_id: number;
   document_id: number;

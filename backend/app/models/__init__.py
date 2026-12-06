@@ -9,3 +9,6 @@ from .flashcard_deck import FlashcardDeck
 from .flashcard import Flashcard
 from .flashcard_study_session import FlashcardStudySession
 from .flashcard_study_answer import FlashcardStudyAnswer
+from .exam import Exam
+from .exam_question import ExamQuestion
+from .exam_answer import ExamAnswer

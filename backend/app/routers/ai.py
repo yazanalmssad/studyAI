@@ -14,6 +14,16 @@ from app.database import engine
 from app.models.document import Document
 from app.models.document_summary import DocumentSummary
 from app.models.subject import Subject
+from app.schemas.exam import (
+    ExamGenerationRequest,
+    ExamGenerationResponse,
+    ExamQuestionPublic,
+)
+from app.services.exam_generation_service import (
+    InvalidExamResponseError,
+    NoExamContentError,
+    generate_exam,
+)
 from app.services.rag_service import answer_question, answer_subject_question
 from app.services.flashcard_service import (
     InvalidFlashcardResponseError,
@@ -129,6 +139,76 @@ class FlashcardResponse(BaseModel):
     requested_count: int
     generated_count: int
     flashcards: list[FlashcardResponseItem]
+
+
+@router.post(
+    "/generate-exam",
+    response_model=ExamGenerationResponse,
+)
+def generate_subject_exam(
+    request: ExamGenerationRequest,
+    current_user=Depends(get_current_user),
+):
+    """Generiert eine nicht gespeicherte Übungsklausur für ein eigenes Fach."""
+
+    with Session(engine) as db:
+        subject = db.scalar(
+            select(Subject).where(
+                Subject.id == request.subject_id,
+                Subject.user_id == current_user.id,
+            )
+        )
+
+        # Fremde und nicht vorhandene Fächer werden bewusst gleich behandelt.
+        if subject is None:
+            raise HTTPException(
+                status_code=404,
+                detail="Studienfach nicht gefunden.",
+            )
+
+        try:
+            questions = generate_exam(
+                db=db,
+                subject_id=subject.id,
+                requested_count=request.question_count,
+                difficulty=request.difficulty,
+                question_types=request.question_types,
+            )
+
+            return ExamGenerationResponse(
+                subject_id=subject.id,
+                requested_count=request.question_count,
+                generated_count=len(questions),
+                questions=[
+                    ExamQuestionPublic.model_validate(
+                        question.model_dump(
+                            exclude={"correct_answers", "sample_answer"}
+                        )
+                    )
+                    for question in questions
+                ],
+            )
+
+        except NoExamContentError:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "Für dieses Studienfach sind keine vollständig "
+                    "verarbeiteten Dokumentinhalte vorhanden."
+                ),
+            )
+
+        except APIError:
+            raise HTTPException(
+                status_code=503,
+                detail="Gemini ist derzeit nicht verfügbar.",
+            )
+
+        except InvalidExamResponseError:
+            raise HTTPException(
+                status_code=502,
+                detail="Gemini konnte keine gültigen Klausurfragen erzeugen.",
+            )
 
 
 def _get_owned_document(

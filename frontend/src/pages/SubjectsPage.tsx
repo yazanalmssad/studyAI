@@ -1,6 +1,7 @@
 import {
   BookOpen,
   BrainCircuit,
+  ClipboardCheck,
   ChevronDown,
   ChevronUp,
   FileText,
@@ -59,13 +60,14 @@ const DocumentSummariesSection = lazy(
   () => import("@/components/DocumentSummariesSection"),
 );
 const FlashcardsSection = lazy(() => import("@/components/FlashcardsSection"));
+const ExamSection = lazy(() => import("@/components/ExamSection"));
 
 export default function SubjectsPage({ token }: SubjectsPageProps) {
   const [subjects, setSubjects] = useState<Subject[]>([]);
   const [newName, setNewName] = useState("");
   const [selectedSubjectId, setSelectedSubjectId] = useState<number | null>(null);
   const [activeSubjectView, setActiveSubjectView] = useState<
-    "documents" | "chat" | "summaries" | "flashcards"
+    "documents" | "chat" | "summaries" | "flashcards" | "exams"
   >("documents");
   const [renameTarget, setRenameTarget] = useState<Subject | null>(null);
   const [renameName, setRenameName] = useState("");
@@ -347,7 +349,7 @@ export default function SubjectsPage({ token }: SubjectsPageProps) {
                       <div
                         role="tablist"
                         aria-label={`Bereiche für ${subject.name}`}
-                        className="mb-5 grid w-full grid-cols-4 rounded-xl border bg-white p-1 lg:w-fit lg:min-w-[40rem]"
+                        className="mb-5 grid w-full grid-cols-5 rounded-xl border bg-white p-1 lg:w-fit lg:min-w-[50rem]"
                       >
                         <button
                           type="button"
@@ -413,6 +415,22 @@ export default function SubjectsPage({ token }: SubjectsPageProps) {
                           <span className="hidden sm:inline">Lernkarten</span>
                           <span className="sm:hidden">Karten</span>
                         </button>
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={activeSubjectView === "exams"}
+                          onClick={() => setActiveSubjectView("exams")}
+                          className={cn(
+                            "flex min-w-0 items-center justify-center gap-1.5 rounded-lg px-2 py-2.5 text-sm font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 sm:gap-2 sm:px-4",
+                            activeSubjectView === "exams"
+                              ? "bg-blue-600 text-white shadow-sm"
+                              : "text-slate-600 hover:bg-slate-100 hover:text-slate-900",
+                          )}
+                        >
+                          <ClipboardCheck className="size-4" aria-hidden="true" />
+                          <span className="hidden sm:inline">Klausurmodus</span>
+                          <span className="sm:hidden">Klausur</span>
+                        </button>
                       </div>
 
                       {activeSubjectView === "documents" ? (
@@ -459,7 +477,7 @@ export default function SubjectsPage({ token }: SubjectsPageProps) {
                             />
                           </Suspense>
                         </div>
-                      ) : (
+                      ) : activeSubjectView === "flashcards" ? (
                         <div role="tabpanel" aria-label="Lernkarten">
                           <Suspense
                             fallback={
@@ -470,6 +488,24 @@ export default function SubjectsPage({ token }: SubjectsPageProps) {
                             }
                           >
                             <FlashcardsSection
+                              key={subject.id}
+                              subjectId={subject.id}
+                              subjectName={subject.name}
+                              token={token}
+                            />
+                          </Suspense>
+                        </div>
+                      ) : (
+                        <div role="tabpanel" aria-label="Klausurmodus">
+                          <Suspense
+                            fallback={
+                              <div className="grid min-h-96 place-items-center rounded-xl border bg-white">
+                                <Loader2 className="size-6 animate-spin text-blue-600" aria-hidden="true" />
+                                <span className="sr-only">Klausuren werden geladen</span>
+                              </div>
+                            }
+                          >
+                            <ExamSection
                               key={subject.id}
                               subjectId={subject.id}
                               subjectName={subject.name}

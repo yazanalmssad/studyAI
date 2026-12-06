@@ -8,6 +8,7 @@ from app.routers.auth import router as auth_router
 from app.routers import ai
 from app.routers import chats
 from app.routers import flashcards
+from app.routers import exams
 
 app = FastAPI()
 
@@ -38,6 +39,9 @@ app.include_router(chats.router)
 
 # Endpunkte für gespeicherte Lernkartensätze registrieren.
 app.include_router(flashcards.router)
+
+# Endpunkte für gespeicherte Übungsklausuren registrieren.
+app.include_router(exams.router)
 
 class QuestionRequest(BaseModel):
     question: str
