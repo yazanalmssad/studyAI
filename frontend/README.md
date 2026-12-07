@@ -1,75 +1,69 @@
-# React + TypeScript + Vite
+# StudyAI-Frontend
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+Das Frontend von StudyAI ist eine responsive React-/TypeScript-Anwendung für die Arbeit mit Studienfächern, PDF-Unterlagen und den KI-gestützten Lernfunktionen des FastAPI-Backends.
 
-Currently, two official plugins are available:
+Die vollständige Projektbeschreibung einschließlich PostgreSQL-/pgvector-Einrichtung, Backend-Konfiguration, RAG-Ablauf, API-Endpunkten und Testhinweisen steht in der [Projekt-README](../README.md).
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+## Technologien
 
-## React Compiler
+- React 19 und TypeScript 5
+- Vite 8
+- Tailwind CSS 4
+- Lokale shadcn/ui-Komponenten auf Basis von Radix UI
+- Lucide React Icons
+- React Markdown mit GitHub-Flavored Markdown
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+## Bereiche
 
-## Expanding the ESLint configuration
+- Registrierung und Login
+- Fächer- und PDF-Verwaltung mit Verarbeitungsstatus
+- Fachbezogener RAG-Chat mit gespeicherten Verläufen
+- Gespeicherte KI-Zusammenfassungen
+- Lernkarten, Lernmodus und Fortschritt
+- Übungsklausuren mit automatischer Antwortspeicherung
+- Gespeicherte Klausurbewertungen mit Gesamt- und Einzelergebnissen
 
-If you are developing a production application, we recommend updating the configuration to enable type-aware lint rules:
+Der JWT wird nur im React-Arbeitsspeicher gehalten und bei API-Aufrufen im Bearer-Header übertragen.
 
-```js
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
+## Entwicklung
 
-      // Remove tseslint.configs.recommended and replace with this
-      tseslint.configs.recommendedTypeChecked,
-      // Alternatively, use this for stricter rules
-      tseslint.configs.strictTypeChecked,
-      // Optionally, add this for stylistic rules
-      tseslint.configs.stylisticTypeChecked,
+Voraussetzungen: Node.js `^20.19.0` oder `>=22.12.0` und ein laufendes StudyAI-Backend auf `http://127.0.0.1:8000`.
 
-      // Other configs...
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
-
+```powershell
+cd C:\study-ai\frontend
+npm.cmd install
+npm.cmd run dev
 ```
 
-You can also install [eslint-plugin-react-x](https://npmx.dev/package/eslint-plugin-react-x) and [eslint-plugin-react-dom](https://npmx.dev/package/eslint-plugin-react-dom) for React-specific lint rules:
+Der Entwicklungsserver verwendet fest Port 5174:
 
-```js
-// eslint.config.js
-import reactX from 'eslint-plugin-react-x'
-import reactDom from 'eslint-plugin-react-dom'
+- Frontend: <http://localhost:5174>
+- Backend: <http://127.0.0.1:8000>
+- Swagger UI: <http://127.0.0.1:8000/docs>
 
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-      // Enable lint rules for React
-      reactX.configs['recommended-typescript'],
-      // Enable lint rules for React DOM
-      reactDom.configs.recommended,
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
+## Qualitätssicherung
 
+```powershell
+npm.cmd run lint
+npm.cmd run build
 ```
+
+Eine Produktionsvorschau des Builds startet mit:
+
+```powershell
+npm.cmd run preview
+```
+
+## Wichtige Verzeichnisse
+
+```text
+src/
+├── components/       # Funktionsbereiche und UI-Komponenten
+│   └── ui/           # Lokale shadcn/ui-Bausteine
+├── pages/            # Authentifizierung und Fächerübersicht
+├── services/api.ts   # Typisierte Kommunikation mit der FastAPI-REST-API
+├── App.tsx
+└── index.css         # Tailwind-CSS und globale Styles
+```
+
+Die API-Basisadresse ist aktuell in `src/services/api.ts` auf das lokale Backend festgelegt.
