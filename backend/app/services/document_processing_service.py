@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 from app.models.document_chunk import DocumentChunk
 from app.services.pdf_service import extract_pdf_text
 from app.services.chunking_service import chunk_pages
+from app.services.content_classification_service import classify_chunks
 from app.services.embedding_service import create_embedding
 
 
@@ -38,6 +39,12 @@ def process_document(
     if not chunks:
         raise ValueError("PDF enthält keinen extrahierbaren Text.")
 
+    # Auch organisatorische und unbekannte Inhalte erhalten ein Embedding.
+    chunks = classify_chunks(chunks)
+    if max_chunks is not None:
+        # Eine gemischte Folie kann jetzt mehrere Abschnitte ergeben.
+        chunks = chunks[:max_chunks]
+
     # Neue Datensätze zunächst im Arbeitsspeicher vorbereiten.
     records = []
 
@@ -56,6 +63,7 @@ def process_document(
                 page=chunk["page"],
                 chunk_index=chunk["chunk_index"],
                 text=chunk["text"],
+                content_type=chunk["content_type"],
                 embedding=embedding,
             )
         )

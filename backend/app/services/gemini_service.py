@@ -16,6 +16,7 @@ if not api_key:
 
 # Gemini-Client initialisieren.
 client = genai.Client(api_key=api_key)
+MODEL_NAME = "gemini-3.5-flash-lite"
 
 
 def generate_text(prompt: str) -> str:
@@ -23,7 +24,7 @@ def generate_text(prompt: str) -> str:
 
     # Anfrage an das Sprachmodell senden.
     response = client.models.generate_content(
-        model="gemini-3.5-flash-lite",
+        model=MODEL_NAME,
         contents=prompt,
     )
 

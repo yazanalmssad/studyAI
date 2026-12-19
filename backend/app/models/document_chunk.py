@@ -1,5 +1,5 @@
 
-from sqlalchemy import ForeignKey, Integer, Text
+from sqlalchemy import CheckConstraint, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 from pgvector.sqlalchemy import Vector
 
@@ -10,6 +10,12 @@ class DocumentChunk(Base):
     """Speichert einen PDF-Textabschnitt mit seinem Embedding."""
 
     __tablename__ = "document_chunks"
+    __table_args__ = (
+        CheckConstraint(
+            "content_type IN ('educational', 'organizational', 'mixed', 'unknown')",
+            name="ck_document_chunks_content_type",
+        ),
+    )
 
     # Eindeutige ID des Chunks.
     id: Mapped[int] = mapped_column(
@@ -39,6 +45,11 @@ class DocumentChunk(Base):
     text: Mapped[str] = mapped_column(
         Text,
         nullable=False
+    )
+
+    # Auch unklassifizierte Abschnitte bleiben für die Suche verfügbar.
+    content_type: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="unknown", server_default="unknown"
     )
 
     # Embedding-Vektor mit 768 Dimensionen.
