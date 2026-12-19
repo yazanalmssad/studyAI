@@ -25,6 +25,10 @@ from app.schemas.exam import (
     ExamSummaryResponse,
     StoredExamQuestionPublic,
 )
+from app.services.learning_content_service import (
+    NO_LEARNING_CONTENT,
+    ClassificationUnavailableError,
+)
 from app.services.exam_generation_service import (
     InvalidExamResponseError,
     NoExamContentError,
@@ -207,6 +211,7 @@ def create_exam(
     try:
         generated_questions = generate_exam(
             db=db,
+            user_id=current_user.id,
             subject_id=subject.id,
             requested_count=data.question_count,
             difficulty=data.difficulty,
@@ -247,13 +252,10 @@ def create_exam(
 
     except NoExamContentError as error:
         db.rollback()
-        raise HTTPException(
-            status_code=409,
-            detail=(
-                "Für dieses Studienfach sind keine vollständig "
-                "verarbeiteten Dokumentinhalte vorhanden."
-            ),
-        ) from error
+        raise HTTPException(status_code=409, detail=NO_LEARNING_CONTENT) from error
+    except ClassificationUnavailableError as error:
+        db.rollback()
+        raise HTTPException(status_code=503, detail=str(error)) from error
     except APIError as error:
         db.rollback()
         raise HTTPException(

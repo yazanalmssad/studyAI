@@ -52,14 +52,10 @@ def make_row(
     chunk_index,
     text,
 ):
-    return (
-        chunk_id,
-        document_id,
-        filename,
-        page,
-        chunk_index,
-        text,
-    )
+    return SimpleNamespace(
+        id=chunk_id, document_id=document_id, page=page,
+        chunk_index=chunk_index, text=text, content_type="educational",
+    ), filename
 
 
 def candidate(
@@ -189,6 +185,7 @@ class ExamGenerationServiceTests(unittest.TestCase):
         ) as generate_content:
             questions = exam_generation_service.generate_exam(
                 db=db,
+                user_id=3,
                 subject_id=7,
                 requested_count=5,
             )
@@ -262,6 +259,7 @@ class ExamGenerationServiceTests(unittest.TestCase):
         ) as generate_content:
             questions = exam_generation_service.generate_exam(
                 db=db,
+                user_id=3,
                 subject_id=7,
                 requested_count=5,
                 question_types=["open"],
@@ -306,6 +304,7 @@ class ExamGenerationServiceTests(unittest.TestCase):
         ) as generate_content:
             questions = exam_generation_service.generate_exam(
                 db=db,
+                user_id=3,
                 subject_id=7,
                 requested_count=5,
                 difficulty="hard",
@@ -349,6 +348,7 @@ class ExamGenerationServiceTests(unittest.TestCase):
         ):
             questions = exam_generation_service.generate_exam(
                 db=db,
+                user_id=3,
                 subject_id=7,
                 requested_count=5,
             )
@@ -410,6 +410,7 @@ class ExamGenerationServiceTests(unittest.TestCase):
         ):
             questions = exam_generation_service.generate_exam(
                 db=db,
+                user_id=3,
                 subject_id=7,
                 requested_count=5,
             )
@@ -440,6 +441,7 @@ class ExamGenerationServiceTests(unittest.TestCase):
         ):
             questions = exam_generation_service.generate_exam(
                 db=db,
+                user_id=3,
                 subject_id=7,
                 requested_count=5,
             )
@@ -456,6 +458,7 @@ class ExamGenerationServiceTests(unittest.TestCase):
             with self.assertRaises(exam_generation_service.NoExamContentError):
                 exam_generation_service.generate_exam(
                     db=db,
+                    user_id=3,
                     subject_id=7,
                 )
 
@@ -489,6 +492,7 @@ class ExamGenerationServiceTests(unittest.TestCase):
                 ):
                     exam_generation_service.generate_exam(
                         db=db,
+                        user_id=3,
                         subject_id=7,
                     )
 
@@ -529,6 +533,7 @@ class ExamGenerationRouterTests(unittest.TestCase):
         self.assertFalse(hasattr(response.questions[0], "sample_answer"))
         generate_exam.assert_called_once_with(
             db=db,
+            user_id=3,
             subject_id=7,
             requested_count=10,
             difficulty="hard",

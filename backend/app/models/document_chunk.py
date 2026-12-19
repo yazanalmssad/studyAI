@@ -52,6 +52,9 @@ class DocumentChunk(Base):
         String(20), nullable=False, default="unknown", server_default="unknown"
     )
 
+    # Nur für mixed: NULL = ungeprüft, leer = kein sicher trennbarer Lernstoff.
+    learning_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+
     # Embedding-Vektor mit 768 Dimensionen.
     embedding: Mapped[list[float]] = mapped_column(
         Vector(768),

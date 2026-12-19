@@ -31,13 +31,16 @@ class FakeSummarySession:
         self.chunks = chunks
         self.statement = None
 
-    def scalars(self, statement):
+    def execute(self, statement):
         self.statement = statement
-        return FakeScalarResult(self.chunks)
+        return FakeScalarResult([(chunk, "RAG.pdf") for chunk in self.chunks])
 
 
 def make_chunk(chunk_index, page, text):
     return SimpleNamespace(
+        id=chunk_index + 1,
+        document_id=17,
+        content_type="educational",
         chunk_index=chunk_index,
         page=page,
         text=text,
@@ -60,6 +63,7 @@ class SummarizationServiceTests(unittest.TestCase):
         ) as generate_content:
             result = summarization_service.summarize_document(
                 db=db,
+                user_id=3,
                 document_id=17,
                 filename="Vorlesung.pdf",
             )
@@ -101,6 +105,7 @@ class SummarizationServiceTests(unittest.TestCase):
         ) as generate_content:
             result = summarization_service.summarize_document(
                 db=db,
+                user_id=3,
                 document_id=17,
                 filename="Lang.pdf",
             )
@@ -133,6 +138,7 @@ class SummarizationServiceTests(unittest.TestCase):
         ) as generate_content:
             summarization_service.summarize_document(
                 db=db,
+                user_id=3,
                 document_id=17,
                 filename="Overlap.pdf",
             )
@@ -154,6 +160,7 @@ class SummarizationServiceTests(unittest.TestCase):
             ):
                 summarization_service.summarize_document(
                     db=db,
+                    user_id=3,
                     document_id=17,
                     filename="Leer.pdf",
                 )
@@ -171,6 +178,7 @@ class SummarizationServiceTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 summarization_service.summarize_document(
                     db=db,
+                    user_id=3,
                     document_id=17,
                     filename="Leer.pdf",
                 )
@@ -186,6 +194,7 @@ class SummarizationServiceTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 summarization_service.summarize_document(
                     db=db,
+                    user_id=3,
                     document_id=17,
                     filename="Quelle.pdf",
                 )

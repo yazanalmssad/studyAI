@@ -2,11 +2,14 @@ from dataclasses import dataclass
 import re
 
 from google.genai import types
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models.document_chunk import DocumentChunk
 from app.services.gemini_service import client
+from app.services.learning_content_service import (
+    LEARNING_INSTRUCTION,
+    SourceChunk,
+    load_learning_content,
+)
 
 
 MODEL_NAME = "gemini-3.5-flash-lite"
@@ -24,7 +27,7 @@ SYSTEM_INSTRUCTION = (
     "Definitionen, Beispiele oder Seitenzahlen. Bewahre wichtige "
     "prüfungsrelevante Inhalte. Verwende für Seitenverweise ausschließlich "
     "das Format [Seite N] und nur tatsächlich bereitgestellte Seiten."
-)
+) + LEARNING_INSTRUCTION
 
 PAGE_REFERENCE_PATTERN = re.compile(r"\[Seite\s+(\d+)\]")
 
@@ -51,7 +54,7 @@ def _remove_detectable_overlap(previous: str, current: str) -> str:
     return current
 
 
-def _prepare_source_parts(chunks: list[DocumentChunk]) -> list[SummaryPart]:
+def _prepare_source_parts(chunks: list[SourceChunk]) -> list[SummaryPart]:
     parts = []
     previous_text = ""
     previous_page = None
@@ -228,17 +231,12 @@ def _generate_final_summary(
 def summarize_document(
     db: Session,
     document_id: int,
+    user_id: int,
     filename: str,
 ) -> dict:
-    """Fasst alle gespeicherten Chunks eines Dokuments geordnet zusammen."""
+    """Fasst die geprüften Lerninhalte eines Dokuments geordnet zusammen."""
 
-    chunks = list(
-        db.scalars(
-            select(DocumentChunk)
-            .where(DocumentChunk.document_id == document_id)
-            .order_by(DocumentChunk.chunk_index)
-        ).all()
-    )
+    chunks = load_learning_content(db, user_id, document_id=document_id)
     source_parts = _prepare_source_parts(chunks)
 
     if not source_parts:

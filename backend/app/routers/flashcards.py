@@ -28,6 +28,10 @@ from app.schemas.flashcard import (
     StudySessionResponse,
     StudySessionStart,
 )
+from app.services.learning_content_service import (
+    NO_LEARNING_CONTENT,
+    ClassificationUnavailableError,
+)
 from app.services.flashcard_service import (
     InvalidFlashcardResponseError,
     NoFlashcardContentError,
@@ -244,6 +248,7 @@ def create_flashcard_deck(
     try:
         generated_cards = generate_flashcards(
             db=db,
+            user_id=current_user.id,
             document_id=document.id,
             requested_count=data.count,
         )
@@ -277,10 +282,10 @@ def create_flashcard_deck(
 
     except NoFlashcardContentError as error:
         db.rollback()
-        raise HTTPException(
-            status_code=409,
-            detail="Für dieses Dokument sind keine Textabschnitte vorhanden.",
-        ) from error
+        raise HTTPException(status_code=409, detail=NO_LEARNING_CONTENT) from error
+    except ClassificationUnavailableError as error:
+        db.rollback()
+        raise HTTPException(status_code=503, detail=str(error)) from error
 
     except APIError as error:
         db.rollback()

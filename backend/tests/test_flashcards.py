@@ -24,9 +24,9 @@ class FakeFlashcardSession:
         self.chunks = chunks
         self.statement = None
 
-    def scalars(self, statement):
+    def execute(self, statement):
         self.statement = statement
-        return FakeScalarResult(self.chunks)
+        return FakeScalarResult([(chunk, "RAG.pdf") for chunk in self.chunks])
 
 
 class FakeRouteSession:
@@ -47,6 +47,9 @@ class FakeRouteSession:
 
 def make_chunk(chunk_index, page, text):
     return SimpleNamespace(
+        id=chunk_index + 1,
+        document_id=17,
+        content_type="educational",
         chunk_index=chunk_index,
         page=page,
         text=text,
@@ -89,6 +92,7 @@ class FlashcardServiceTests(unittest.TestCase):
         ) as generate_content:
             result = flashcard_service.generate_flashcards(
                 db=db,
+                user_id=3,
                 document_id=17,
                 requested_count=5,
             )
@@ -141,6 +145,7 @@ class FlashcardServiceTests(unittest.TestCase):
         ) as generate_content:
             result = flashcard_service.generate_flashcards(
                 db=db,
+                user_id=3,
                 document_id=17,
                 requested_count=5,
             )
@@ -175,6 +180,7 @@ class FlashcardServiceTests(unittest.TestCase):
         ):
             result = flashcard_service.generate_flashcards(
                 db=db,
+                user_id=3,
                 document_id=17,
                 requested_count=5,
             )
@@ -207,6 +213,7 @@ class FlashcardServiceTests(unittest.TestCase):
         ):
             result = flashcard_service.generate_flashcards(
                 db=db,
+                user_id=3,
                 document_id=17,
                 requested_count=5,
             )
@@ -241,6 +248,7 @@ class FlashcardServiceTests(unittest.TestCase):
         ):
             result = flashcard_service.generate_flashcards(
                 db=db,
+                user_id=3,
                 document_id=17,
                 requested_count=5,
             )
@@ -278,6 +286,7 @@ class FlashcardServiceTests(unittest.TestCase):
                 ):
                     flashcard_service.generate_flashcards(
                         db=db,
+                        user_id=3,
                         document_id=17,
                         requested_count=5,
                     )
@@ -294,6 +303,7 @@ class FlashcardServiceTests(unittest.TestCase):
             ):
                 flashcard_service.generate_flashcards(
                     db=db,
+                    user_id=3,
                     document_id=17,
                 )
 
@@ -316,6 +326,7 @@ class FlashcardRouterTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 flashcard_service.generate_flashcards(
                     db=FakeFlashcardSession([]),
+                    user_id=3,
                     document_id=1,
                     requested_count=invalid_count,
                 )

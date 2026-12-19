@@ -19,6 +19,10 @@ from app.schemas.exam import (
     ExamGenerationResponse,
     ExamQuestionPublic,
 )
+from app.services.learning_content_service import (
+    NO_LEARNING_CONTENT,
+    ClassificationUnavailableError,
+)
 from app.services.exam_generation_service import (
     InvalidExamResponseError,
     NoExamContentError,
@@ -169,6 +173,7 @@ def generate_subject_exam(
         try:
             questions = generate_exam(
                 db=db,
+                user_id=current_user.id,
                 subject_id=subject.id,
                 requested_count=request.question_count,
                 difficulty=request.difficulty,
@@ -189,14 +194,10 @@ def generate_subject_exam(
                 ],
             )
 
-        except NoExamContentError:
-            raise HTTPException(
-                status_code=409,
-                detail=(
-                    "Für dieses Studienfach sind keine vollständig "
-                    "verarbeiteten Dokumentinhalte vorhanden."
-                ),
-            )
+        except NoExamContentError as error:
+            raise HTTPException(status_code=409, detail=NO_LEARNING_CONTENT) from error
+        except ClassificationUnavailableError as error:
+            raise HTTPException(status_code=503, detail=str(error)) from error
 
         except APIError:
             raise HTTPException(
@@ -250,22 +251,19 @@ def _summary_response(document: Document, summary: DocumentSummary):
     )
 
 
-def _generate_document_summary(db: Session, document: Document) -> dict:
+def _generate_document_summary(db: Session, document: Document, user_id: int) -> dict:
     try:
         return summarize_document(
             db=db,
+            user_id=user_id,
             document_id=document.id,
             filename=document.filename,
         )
 
-    except NoDocumentChunksError:
-        raise HTTPException(
-            status_code=409,
-            detail=(
-                "Für dieses Dokument sind keine verarbeitbaren "
-                "Textabschnitte vorhanden."
-            ),
-        )
+    except NoDocumentChunksError as error:
+        raise HTTPException(status_code=409, detail=NO_LEARNING_CONTENT) from error
+    except ClassificationUnavailableError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
 
     except APIError:
         raise HTTPException(
@@ -410,6 +408,7 @@ def generate_document_flashcards(
         try:
             flashcards = generate_flashcards(
                 db=db,
+                user_id=current_user.id,
                 document_id=document.id,
                 requested_count=request.count,
             )
@@ -422,14 +421,10 @@ def generate_document_flashcards(
                 flashcards=flashcards,
             )
 
-        except NoFlashcardContentError:
-            raise HTTPException(
-                status_code=409,
-                detail=(
-                    "Für dieses Dokument sind keine verarbeitbaren "
-                    "Textabschnitte vorhanden."
-                ),
-            )
+        except NoFlashcardContentError as error:
+            raise HTTPException(status_code=409, detail=NO_LEARNING_CONTENT) from error
+        except ClassificationUnavailableError as error:
+            raise HTTPException(status_code=503, detail=str(error)) from error
 
         except APIError:
             raise HTTPException(
@@ -484,7 +479,7 @@ def summarize_pdf_document(
                 ),
             )
 
-        result = _generate_document_summary(db, document)
+        result = _generate_document_summary(db, document, current_user.id)
         stored_summary = DocumentSummary(
             document_id=document.id,
             content=result["summary"],
@@ -577,7 +572,7 @@ def regenerate_pdf_document_summary(
             )
 
         stored_summary = _get_stored_summary(db, document.id)
-        result = _generate_document_summary(db, document)
+        result = _generate_document_summary(db, document, current_user.id)
 
         if stored_summary is None:
             stored_summary = DocumentSummary(document_id=document.id)
