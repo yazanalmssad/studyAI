@@ -23,6 +23,7 @@ from app.schemas.chat import (
     ChatResponse,
     MessageExchangeResponse,
 )
+from app.services.chat_generation_errors import GeminiFailure
 from app.services.rag_service import answer_subject_question
 
 
@@ -249,6 +250,10 @@ def send_message(
         logger.debug("chat_web messages=committed sources=%d", len(result["sources"]))
         db.refresh(user_message)
         db.refresh(assistant_message)
+
+    except GeminiFailure as error:
+        db.rollback()
+        raise HTTPException(status_code=error.http_status, detail=str(error)) from error
 
     except APIError as error:
         db.rollback()

@@ -28,6 +28,7 @@ from app.services.exam_generation_service import (
     NoExamContentError,
     generate_exam,
 )
+from app.services.chat_generation_errors import GeminiFailure
 from app.services.rag_service import answer_question, answer_subject_question
 from app.services.flashcard_service import (
     InvalidFlashcardResponseError,
@@ -626,6 +627,9 @@ def ask_subject(
             )
 
             return SubjectRAGResponse(**result)
+
+        except GeminiFailure as error:
+            raise HTTPException(status_code=error.http_status, detail=str(error)) from error
 
         except APIError:
             raise HTTPException(

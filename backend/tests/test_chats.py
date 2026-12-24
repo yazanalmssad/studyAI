@@ -276,6 +276,33 @@ class ChatRouterTests(unittest.TestCase):
             )
             self.assertEqual(0, count)
 
+    def test_assessment_errors_are_safe_and_leave_no_partial_messages(self):
+        chat = self.create_chat()
+        chunk = {"chunk_id": 1, "document_id": 2, "filename": "VL.pdf",
+                 "page": 7, "text": "Privater Inhalt"}
+        cases = (
+            (APIError(429, {"message": "provider-detail"}), 503, "Anfragelimit"),
+            (APIError(400, {"message": "provider-detail"}), 502, "abgelehnt"),
+            (TimeoutError("provider-detail"), 504, "nicht rechtzeitig"),
+        )
+        for error, code, hint in cases:
+            with self.subTest(code=code), patch(
+                "app.services.rag_service.search_subject_chunks", return_value=[chunk]
+            ), patch(
+                "app.services.chat_answer_service.client.models.generate_content", side_effect=error
+            ) as generate, patch("app.services.web_search_service.search_web") as search:
+                with self.assertRaises(HTTPException) as raised:
+                    chats.send_message(
+                        chat.id, ChatMessageCreate(content="Was ist RAG?", allow_web_search=True),
+                        self.db, self.user,
+                    )
+                self.assertEqual(code, raised.exception.status_code)
+                self.assertIn(hint, raised.exception.detail)
+                self.assertNotIn("provider-detail", raised.exception.detail)
+                self.assertEqual(0, self.db.scalar(select(func.count(ChatMessage.id))))
+                generate.assert_called_once()
+                search.assert_not_called()
+
     def test_database_error_rolls_back_both_messages(self):
         chat = self.create_chat()
 
