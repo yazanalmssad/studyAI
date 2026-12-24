@@ -27,6 +27,8 @@ class ChatRename(ChatTitle):
 
 
 class ChatSource(BaseModel):
+    # Ältere JSONB-Einträge enthalten ausschließlich PDF-Quellen ohne Typ.
+    type: Literal["pdf"] = "pdf"
     chunk_id: int
     document_id: int
     filename: str
@@ -34,8 +36,16 @@ class ChatSource(BaseModel):
     text: str
 
 
+class WebSource(BaseModel):
+    type: Literal["web"]
+    title: str
+    url: str
+    text: str
+
+
 class ChatMessageCreate(BaseModel):
     content: str = Field(min_length=1, max_length=4000)
+    allow_web_search: bool = Field(default=False, strict=True)
 
     @field_validator("content")
     @classmethod
@@ -55,7 +65,7 @@ class ChatMessageResponse(BaseModel):
     chat_id: int
     role: Literal["user", "assistant"]
     content: str
-    sources: list[ChatSource]
+    sources: list[ChatSource | WebSource]
     created_at: datetime
 
 

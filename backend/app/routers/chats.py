@@ -1,3 +1,4 @@
+import logging
 from datetime import datetime, timezone
 from typing import Annotated
 
@@ -26,6 +27,7 @@ from app.services.rag_service import answer_subject_question
 
 
 router = APIRouter(prefix="/api/chats", tags=["Chats"])
+logger = logging.getLogger("uvicorn.error.studyai.web")
 
 DbSession = Annotated[Session, Depends(get_db)]
 CurrentUser = Annotated[User, Depends(get_current_user)]
@@ -199,6 +201,7 @@ def send_message(
     """Erzeugt und speichert eine quellenbasierte RAG-Antwort."""
 
     chat = _get_owned_chat(db, chat_id, current_user.id)
+    logger.debug("chat_web allow_web_search=%s", data.allow_web_search)
 
     try:
         # Die letzten Nachrichten werden rückwärts effizient begrenzt und
@@ -224,6 +227,7 @@ def send_message(
             subject_id=chat.subject_id,
             top_k=5,
             conversation_history=history,
+            allow_web_search=data.allow_web_search,
         )
 
         user_message = ChatMessage(
@@ -242,6 +246,7 @@ def send_message(
         chat.updated_at = datetime.now(timezone.utc)
         db.add_all([user_message, assistant_message])
         db.commit()
+        logger.debug("chat_web messages=committed sources=%d", len(result["sources"]))
         db.refresh(user_message)
         db.refresh(assistant_message)
 

@@ -156,7 +156,15 @@ class LearningContentTests(unittest.TestCase):
         self.document(1, rows)
         self.db.get(DocumentChunk, 103).learning_text = "Chunking zerlegt Texte."
         self.db.commit()
-        self.generate.return_value = SimpleNamespace(text="Freitag [Quelle 1]")
+        self.generate.side_effect = [
+            SimpleNamespace(parsed={
+                "status": "sufficient",
+                "pdf_answer": [{"text": "Freitag", "source_numbers": [1, 2, 3, 4]}],
+                "web_suitable": False,
+                "search_query": "",
+            }),
+            SimpleNamespace(text="Freitag [Quelle 1]"),
+        ]
         # Nur die pgvector-Distanz ersetzen, die SQL-Filter laufen in SQLite.
         with patch.object(Vector.comparator_factory, "cosine_distance", return_value=literal(0.1)), \
                 patch.object(retrieval_service, "create_embedding", return_value=[0.1] * 768):

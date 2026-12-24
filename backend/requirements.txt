@@ -5,6 +5,7 @@ SQLAlchemy==2.1.6
 psycopg[binary]==3.3.6
 pgvector==0.5.1
 google-genai==3.6.1
+tavily-python==0.8.5
 PyMuPDF==2.2
 python-dotenv==1.2.4
 python-multipart==0.0.33

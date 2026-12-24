@@ -1,9 +1,15 @@
 
+import logging
+
 from google.genai import types
 from sqlalchemy.orm import Session
 
+from app.services.chat_answer_service import answer_from_sources
 from app.services.gemini_service import client
 from app.services.retrieval_service import search_chunks, search_subject_chunks
+
+
+logger = logging.getLogger("uvicorn.error.studyai.web")
 
 
 SYSTEM_INSTRUCTION = (
@@ -151,6 +157,7 @@ def answer_subject_question(
     subject_id: int,
     top_k: int = 5,
     conversation_history: list[dict] | None = None,
+    allow_web_search: bool = False,
 ) -> dict:
     """Beantwortet eine Frage anhand aller fertigen PDFs eines Fachs."""
 
@@ -175,6 +182,7 @@ def answer_subject_question(
     )
 
     if not chunks:
+        logger.debug("chat_web privacy=skipped fallback=no_pdf_hits")
         return {
             "answer": (
                 "Für dieses Fach sind noch keine passenden, fertig "
@@ -183,33 +191,4 @@ def answer_subject_question(
             "sources": [],
         }
 
-    context_parts = []
-
-    for index, chunk in enumerate(chunks, start=1):
-        context_parts.append(
-            f"[Quelle {index} | Dokument: {chunk['filename']} | "
-            f"Seite: {chunk['page']}]\n{chunk['text']}"
-        )
-
-    answer = _generate_context_answer(
-        question,
-        context_parts,
-        conversation_history=history,
-    )
-
-    # Ausschließlich tatsächlich gefundene Datenbanktreffer zurückgeben.
-    sources = [
-        {
-            "chunk_id": chunk["chunk_id"],
-            "document_id": chunk["document_id"],
-            "filename": chunk["filename"],
-            "page": chunk["page"],
-            "text": chunk["text"],
-        }
-        for chunk in chunks
-    ]
-
-    return {
-        "answer": answer,
-        "sources": sources,
-    }
+    return answer_from_sources(question, history, chunks, allow_web_search)

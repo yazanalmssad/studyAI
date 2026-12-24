@@ -150,6 +150,8 @@ class ChatRouterTests(unittest.TestCase):
         )
 
         self.assertEqual(["user", "assistant"], [m.role for m in loaded.messages])
+        # Die gespeicherte Quelle aus älteren Chats besitzt noch kein type.
+        self.assertEqual("pdf", loaded.messages[1].sources[0].type)
         self.assertEqual(
             "VL-04-REST.pdf",
             loaded.messages[1].sources[0].filename,
@@ -166,6 +168,39 @@ class ChatRouterTests(unittest.TestCase):
                 tzinfo=timezone.utc
             )
         self.assertGreaterEqual(loaded_updated_at, previous_updated_at)
+
+    def test_opt_in_and_mixed_sources_survive_reload(self):
+        chat = self.create_chat()
+        sources = [
+            {"type": "pdf", "chunk_id": 1, "document_id": 2, "filename": "VL.pdf",
+             "page": 7, "text": "Vektoren"},
+            {"type": "web", "title": "HNSW", "url": "https://example.org/hnsw",
+             "text": "Graphen"},
+        ]
+        result = {"answer": "Vektoren [PDF 1] und Graphen [Web 1]", "sources": sources}
+        with patch.object(chats, "answer_subject_question", return_value=result) as answer:
+            chats.send_message(
+                chat.id, ChatMessageCreate(content="HNSW?", allow_web_search=True),
+                self.db, self.user,
+            )
+        self.assertIs(answer.call_args.kwargs["allow_web_search"], True)
+        with Session(self.engine) as db:
+            loaded = chats.get_chat(chat.id, db, self.user)
+            self.assertEqual(2, len(loaded.messages))
+            self.assertEqual(sources, [s.model_dump() for s in loaded.messages[1].sources])
+            self.assertEqual(result["answer"], loaded.messages[1].content)
+
+    def test_foreign_chat_cannot_trigger_web_search(self):
+        chat = self.create_chat()
+        with patch.object(chats, "answer_subject_question") as answer:
+            with self.assertRaises(HTTPException) as raised:
+                chats.send_message(
+                    chat.id, ChatMessageCreate(content="HNSW?", allow_web_search=True),
+                    self.db, self.other_user,
+                )
+        self.assertEqual(404, raised.exception.status_code)
+        answer.assert_not_called()
+        self.assertEqual(0, self.db.scalar(select(func.count(ChatMessage.id))))
 
     def test_only_last_eight_messages_are_passed_as_history(self):
         chat = self.create_chat()
@@ -198,6 +233,7 @@ class ChatRouterTests(unittest.TestCase):
         history = answer_subject_question.call_args.kwargs[
             "conversation_history"
         ]
+        self.assertIs(answer_subject_question.call_args.kwargs["allow_web_search"], False)
         self.assertEqual(8, len(history))
         self.assertEqual("Nachricht 2", history[0]["content"])
         self.assertEqual("Nachricht 9", history[-1]["content"])

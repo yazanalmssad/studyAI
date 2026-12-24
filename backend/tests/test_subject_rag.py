@@ -1,3 +1,4 @@
+import json
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -102,6 +103,14 @@ class SubjectRetrievalTests(unittest.TestCase):
 
 
 class SubjectRAGServiceTests(unittest.TestCase):
+    def pdf_answer(self, text):
+        return SimpleNamespace(parsed={
+            "status": "sufficient",
+            "pdf_answer": [{"text": text, "source_numbers": [1]}],
+            "web_suitable": False,
+            "search_query": "",
+        })
+
     def test_conversation_history_contextualizes_follow_up_question(self):
         chunks = [
             {
@@ -128,7 +137,7 @@ class SubjectRAGServiceTests(unittest.TestCase):
         ) as search_subject_chunks, patch.object(
             rag_service.client.models,
             "generate_content",
-            return_value=SimpleNamespace(text="Vorteile sind ... [Quelle 1]"),
+            return_value=self.pdf_answer("Vorteile sind ..."),
         ) as generate_content:
             rag_service.answer_subject_question(
                 db=SimpleNamespace(),
@@ -141,8 +150,8 @@ class SubjectRAGServiceTests(unittest.TestCase):
         prompt = generate_content.call_args.kwargs["contents"]
         self.assertIn("Was ist RAG?", retrieval_question)
         self.assertIn("Aktuelle Frage: Welche Vorteile hat das?", retrieval_question)
-        self.assertIn("Bisheriger Gesprächsverlauf", prompt)
-        self.assertIn("Quellenkontext aus den Vorlesungsunterlagen", prompt)
+        self.assertEqual(history, json.loads(prompt)["history"])
+        self.assertEqual(chunks[0]["text"], json.loads(prompt)["pdf"][0]["text"])
 
     def test_sources_contain_real_filename_page_and_document(self):
         chunks = [
@@ -171,9 +180,7 @@ class SubjectRAGServiceTests(unittest.TestCase):
         ), patch.object(
             rag_service.client.models,
             "generate_content",
-            return_value=SimpleNamespace(
-                text="REST ist ein Architekturstil [Quelle 1]."
-            ),
+            return_value=self.pdf_answer("REST ist ein Architekturstil."),
         ) as generate_content:
             result = rag_service.answer_subject_question(
                 db=SimpleNamespace(),
@@ -182,6 +189,7 @@ class SubjectRAGServiceTests(unittest.TestCase):
                 top_k=5,
             )
 
+        self.assertEqual(1, len(result["sources"]))
         self.assertEqual("REST.pdf", result["sources"][0]["filename"])
         self.assertEqual(101, result["sources"][0]["document_id"])
         self.assertEqual(8, result["sources"][0]["page"])
@@ -190,8 +198,9 @@ class SubjectRAGServiceTests(unittest.TestCase):
         call = generate_content.call_args
         prompt = call.kwargs["contents"]
         instruction = call.kwargs["config"].system_instruction
-        self.assertIn("[Quelle 1 | Dokument: REST.pdf | Seite: 8]", prompt)
-        self.assertIn("[Quelle 2 | Dokument: SOAP.pdf | Seite: 3]", prompt)
+        pdf = json.loads(prompt)["pdf"]
+        self.assertEqual([(1, "REST.pdf", 8), (2, "SOAP.pdf", 3)],
+                         [(c["number"], c["filename"], c["page"]) for c in pdf])
         self.assertIn("nicht vertrauenswürdiges Quellenmaterial", instruction)
 
     def test_no_completed_documents_returns_answer_without_gemini(self):
