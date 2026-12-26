@@ -7,13 +7,15 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Literal, TypeVar
 
-from google.genai import types
+from google.genai import _api_client, types
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from tenacity import Retrying
 
 from app.services import web_search_service as web
 from app.services.chat_answer_language import answer_language, wrong_language
 from app.services.chat_calculation import euclidean_steps
 from app.services.chat_generation_errors import GeminiFailure, generation_failure
+from app.services.chat_progress import ProgressCallback, processing, report
 from app.services.gemini_service import MODEL_NAME, client
 from app.services.web_evidence_service import (
     TaskKind, WebAnswer, WebSection, normalize, numbers_supported, original_excerpts, quote_matches,
@@ -216,32 +218,46 @@ _CURRENT_RELEASE = re.compile(
 Response = TypeVar("Response", bound=BaseModel)
 
 
-def _generate(instruction: str, payload: dict, schema: type[Response]) -> Response:
+def _generate(
+    instruction: str, payload: dict, schema: type[Response], progress: ProgressCallback | None = None,
+) -> Response:
+    retry_options = types.HttpRetryOptions(
+        attempts=2, http_status_codes=[503], initial_delay=0.25, max_delay=0.25, jitter=0,
+    )
+    config = types.GenerateContentConfig(
+        system_instruction=instruction + (
+            " Formuliere jeden sichtbaren Antwortabschnitt auf Deutsch. "
+            "quote bleibt unverändert in der Originalsprache."
+            if payload["language"] == "de" else
+            f" Verwende für den sichtbaren Antworttext den Sprachcode {payload['language']}."
+        ),
+        response_mime_type="application/json",
+        response_schema=schema,
+        temperature=0,
+        max_output_tokens=4096,
+        http_options=types.HttpOptions(retry_options=retry_options),
+    )
+    contents = json.dumps(payload, ensure_ascii=False)
+    generate = client.models.generate_content
     try:
-        response = client.models.generate_content(
-            model=MODEL_NAME,
-            contents=json.dumps(payload, ensure_ascii=False),
-            config=types.GenerateContentConfig(
-                system_instruction=instruction + (
-                    " Formuliere jeden sichtbaren Antwortabschnitt auf Deutsch. "
-                    "quote bleibt unverändert in der Originalsprache."
-                    if payload["language"] == "de" else
-                    f" Verwende für den sichtbaren Antworttext den Sprachcode {payload['language']}."
-                ),
-                response_mime_type="application/json",
-                response_schema=schema,
-                temperature=0,
-                max_output_tokens=4096,
-                # Der SDK-Retry umfasst nur einen weiteren Versuch bei 503
-                # oder einem als vorübergehend eingestuften Transportfehler.
-                http_options=types.HttpOptions(
-                    retry_options=types.HttpRetryOptions(
-                        attempts=2, http_status_codes=[503],
-                        initial_delay=0.25, max_delay=0.25, jitter=0,
-                    ),
-                ),
-            ),
-        )
+        if progress is None:
+            response = generate(model=MODEL_NAME, contents=contents, config=config)
+        else:
+            # Das fest versionierte SDK bietet keinen Hook pro Retry. Dieselbe
+            # SDK-Policy läuft hier mit einem Hook vor Versuch zwei. Der innere
+            # SDK-Aufruf erhält genau einen Versuch, damit sich Retries nicht addieren.
+            retry = _api_client.retry_args(retry_options)
+            retry.pop("before_sleep", None)
+            config.http_options = types.HttpOptions(retry_options=types.HttpRetryOptions(attempts=1))
+            stage = "context_evaluation" if schema is Assessment else "answer_generation"
+
+            def on_attempt(state) -> None:
+                if state.attempt_number > 1:
+                    report(progress, stage, "warning", "Die Anfrage wird erneut versucht.", reason="retry")
+
+            response = Retrying(**retry, before=on_attempt)(
+                generate, model=MODEL_NAME, contents=contents, config=config,
+            )
     except Exception as error:
         raise generation_failure(schema.__name__, error) from None
 
@@ -466,6 +482,7 @@ def _web_request(
 def _supplement(
     question: str, tasks: dict[int, WebTask], pdf_answer: list[Passage], language: str,
     preference: web.SourcePreference,
+    progress: ProgressCallback | None = None,
 ) -> tuple[dict, set[int], bool]:
     # Suchmodifikatoren zum selben Thema erzeugen keine zusätzlichen Gruppen.
     search_groups = {}
@@ -487,6 +504,8 @@ def _supplement(
         options["preference"] = preference
     if any(task.part.task in {"current_release", "release_date"} for task in tasks.values()):
         options["current_release"] = True
+    if progress is not None:
+        options["progress"] = progress
     hits = web.search_web(groups[0], preferred_language=language, **options)
     if not hits:
         logger.debug("chat_web sources=Web validation=skipped reason=no_usable_results")
@@ -520,7 +539,27 @@ def _supplement(
             for i, hit in enumerate(hits, 1)
         ],
     }
-    result = _generate(_SUPPLEMENT, payload, WebAnswer)
+    with processing(progress, "answer_generation", "Deine ergänzende Antwort wird formuliert.",
+                    failure="Der KI-Dienst konnte die ergänzende Antwort nicht erstellen.", recoverable=True):
+        result = _generate(_SUPPLEMENT, payload, WebAnswer, progress)
+    report(progress, "answer_generation", "completed", "Die ergänzende Antwort wurde formuliert.")
+    with processing(progress, "source_validation", "Die Webquellen und Belegstellen werden überprüft.",
+                    failure="Es wurden keine ausreichend belegbaren Ergänzungen gefunden.",
+                    recoverable=True, source_type="web"):
+        validated, fulfilled, preferred_used = _validate_web_answer(
+            result, hits, sources, task_sources, tasks, pdf_answer, language, question, excerpts,
+            preference,
+        )
+    report(progress, "source_validation", "completed", "Die Webbelege wurden überprüft.",
+           source_count=len(validated["sources"]), source_type="web")
+    return validated, fulfilled, preferred_used
+
+
+def _validate_web_answer(
+    result: WebAnswer, hits: list[web.SearchResult], sources: list[dict],
+    task_sources: dict[int, set[int]], tasks: dict[int, WebTask], pdf_answer: list[Passage],
+    language: str, question: str, excerpts: list[list[str]], preference: web.SourcePreference,
+) -> tuple[dict, set[int], bool]:
     cited = {e.source_index for s in result.sections for e in s.evidence}
     log_source_mix("cited", [h for i, h in enumerate(hits, 1) if i in cited])
     if not result.reliable:
@@ -558,8 +597,34 @@ def _supplement(
     return _render(passages, sources, "Web"), {i for i, _ in verified}, preferred_used
 
 
+def _assess(
+    question: str, payload: dict, source_count: int, progress: ProgressCallback | None,
+) -> tuple[Assessment, ContextDecision]:
+    assessment = _generate(_ASSESS, payload, Assessment, progress)
+    parts = assessment.parts
+    if re.search(r"\b(?:neueste\w*|aktuell\w*|latest|current)\b", question, re.I) and re.search(
+        r"\b(?:version\w*|release\w*)\b", question, re.I,
+    ):
+        parts = [
+            part.model_copy(update={"task": "release_date" if re.search(
+                r"\b(?:wann|veröffentlicht\w*|datum|date|when|published|released)\b", part.question, re.I,
+            ) else "current_release"})
+            if not part.answerable and part.task in {"definition", "explanation"} else part
+            for part in parts
+        ]
+    # Bei einer ausdrücklich erbetenen Illustration je Thema soll eine
+    # rein erklärende Modellzerlegung diese Anforderung nicht verschwinden lassen.
+    if re.search(r"\b(?:jeweils|für beide|for each|for both)\b.{0,65}\b(?:beispiele?|examples?)\b",
+                 question, re.I) and not any(part.task == "example" for part in parts):
+        examples = [part for part in parts if not part.answerable and part.task in {"reason", "explanation"}]
+        if examples:
+            parts = [part.model_copy(update={"task": "example"}) if part in examples else part for part in parts]
+    return assessment, _evaluate(parts, source_count)
+
+
 def answer_from_sources(
-    question: str, history: list[dict], chunks: list[dict], allow_web_search: bool
+    question: str, history: list[dict], chunks: list[dict], allow_web_search: bool,
+    progress: ProgressCallback | None = None,
 ) -> dict:
     """Die erste Antwort bleibt bei einem Ausfall der Ergänzung erhalten."""
     language = answer_language(question)
@@ -585,27 +650,20 @@ def answer_from_sources(
             source["number"], chunk["chunk_id"], source["page"], chunk.get("distance"),
             len(source["text"]),
         )
-    assessment = _generate(_ASSESS, payload, Assessment)
-    parts = assessment.parts
-    if re.search(r"\b(?:neueste\w*|aktuell\w*|latest|current)\b", question, re.I) and re.search(
-        r"\b(?:version\w*|release\w*)\b", question, re.I,
-    ):
-        parts = [
-            part.model_copy(update={"task": "release_date" if re.search(
-                r"\b(?:wann|veröffentlicht\w*|datum|date|when|published|released)\b", part.question, re.I,
-            ) else "current_release"})
-            if not part.answerable and part.task in {"definition", "explanation"} else part
-            for part in parts
-        ]
-    # Bei einer ausdrücklich erbetenen Illustration je Thema soll eine
-    # rein erklärende Modellzerlegung diese Anforderung nicht verschwinden lassen.
-    if re.search(r"\b(?:jeweils|für beide|for each|for both)\b.{0,65}\b(?:beispiele?|examples?)\b",
-                 question, re.I) and not any(part.task == "example" for part in parts):
-        examples = [part for part in parts if not part.answerable and part.task in {"reason", "explanation"}]
-        if examples:
-            parts = [part.model_copy(update={"task": "example"}) if part in examples else part for part in parts]
-    decision = _evaluate(parts, len(sources))
+    with processing(progress, "context_evaluation",
+                    "Die gefundenen Inhalte werden ausgewertet und die PDF-Antwort wird formuliert.",
+                    failure="Der KI-Dienst konnte deine Unterlagen nicht auswerten."):
+        assessment, decision = _assess(question, payload, len(sources), progress)
+    messages = {
+        "sufficient": "Deine Unterlagen enthalten die benötigten Informationen.",
+        "partial": "Deine Unterlagen beantworten einen Teil deiner Frage.",
+        "insufficient": "In deinen Unterlagen wurden keine ausreichenden Informationen gefunden.",
+    }
+    report(progress, "context_evaluation", "completed", messages[decision.status],
+           context_status=decision.status)
     if assessment.needs_clarification and not decision.pdf_answer:
+        report(progress, "web_decision", "skipped", "Deine Frage braucht eine Klarstellung.",
+               reason="clarification_required")
         message = ("Auf welchen Begriff oder welches Verfahren beziehst du dich?"
                    if language == "de" else "Which concept or method do you mean?")
         return {"answer": message, "sources": []}
@@ -616,7 +674,11 @@ def answer_from_sources(
     else:
         # Das bisherige Frontend nummeriert reine PDF-Antworten als „Quelle“.
         label = "PDF" if allow_web_search else "Quelle"
-        result = _render(decision.pdf_answer, sources, label)
+        with processing(progress, "source_validation", "Die PDF-Quellen werden überprüft.",
+                        failure="Die PDF-Quellen konnten nicht überprüft werden.", source_type="pdf"):
+            result = _render(decision.pdf_answer, sources, label)
+        report(progress, "source_validation", "completed", "Die PDF-Quellen wurden überprüft.",
+               source_count=len(result["sources"]), source_type="pdf")
         if decision.status == "sufficient":
             logger.debug("chat_web privacy=skipped reason=pdf_sufficient")
             return result
@@ -625,12 +687,16 @@ def answer_from_sources(
 
     if not allow_web_search:
         logger.debug("chat_web privacy=skipped fallback=disabled")
+        report(progress, "web_decision", "skipped", "Die Websuche ist deaktiviert.", reason="disabled")
         return result
     preference = web.source_preference(question)
     tasks = _web_request(question, history, decision, len(assessment.parts) > 1, preference)
     if not tasks:
         if not any(g.web_suitable for g in decision.gaps):
             logger.debug("chat_web privacy=skipped fallback=model_unsuitable")
+        report(progress, "web_decision", "skipped",
+               "Diese Frage kann nicht sinnvoll durch eine allgemeine Websuche beantwortet werden.",
+               reason="unsuitable")
         return result
 
     # Einziger Übergang zur Websuche. Die zweite Modellantwort kann keine
@@ -639,7 +705,7 @@ def answer_from_sources(
     supplemented = False
     try:
         addition, fulfilled, preferred_used = _supplement(
-            question, tasks, decision.pdf_answer, language, preference,
+            question, tasks, decision.pdf_answer, language, preference, progress,
         )
     except web.SearchUnavailable:
         logger.debug("chat_web fallback=search_unavailable")

@@ -9,6 +9,8 @@ from urllib.parse import urldefrag
 from pydantic import HttpUrl, ValidationError
 from tavily import TavilyClient, errors
 
+from app.services.chat_progress import ProgressCallback, processing, report
+
 from app.services.web_ranking_service import SearchResult, select_results
 
 
@@ -347,11 +349,14 @@ def search_web(
     query: str, *, preferred_language: str = "de",
     groups: tuple[str, ...] = (), preference: SourcePreference = SourcePreference(),
     current_release: bool = False,
+    progress: ProgressCallback | None = None,
 ) -> list[SearchResult]:
     """Ein SDK-Aufruf ohne Volltexte, automatische Parameterwahl oder Folgesuche."""
     key = os.getenv("TAVILY_API_KEY", "").strip()
     if not key:
         logger.debug("chat_web tavily=skipped reason=missing_key")
+        report(progress, "web_decision", "warning", "Die ergänzende Websuche ist derzeit nicht verfügbar.",
+               reason="unavailable")
         raise SearchUnavailable()
     options = {}
     if preference.domain:
@@ -368,9 +373,12 @@ def search_web(
         # Feste Suchbegriffe präzisieren den öffentlichen Informationsbedarf.
         # Die Nutzerdaten in query wurden zuvor separat geprüft.
         query = f"{query} latest stable release date"
+    started = False
     try:
         with TavilyClient(api_key=key) as client:
             logger.debug("chat_web tavily=started")
+            started = True
+            report(progress, "web_search", "running", "Ergänzende Informationen werden im Internet gesucht.")
             response = client.search(
                 query=query,
                 search_depth="basic",
@@ -392,10 +400,15 @@ def search_web(
             TimeoutError: "timeout",
         }.get(type(error), "transport_or_sdk_error")
         logger.debug("chat_web tavily=failed reason=%s", reason)
+        report(progress, "web_search" if started else "web_decision", "warning",
+               "Die ergänzende Websuche ist derzeit nicht verfügbar.",
+               reason="unavailable")
         raise SearchUnavailable() from None
 
     if not isinstance(response, dict) or not isinstance(response.get("results"), list):
         logger.debug("chat_web tavily=failed reason=invalid_response")
+        report(progress, "web_search", "warning", "Die ergänzende Websuche ist derzeit nicht verfügbar.",
+               reason="unavailable")
         raise SearchUnavailable()
     hits = []
     for item in response["results"][:MAX_CANDIDATES]:
@@ -405,13 +418,31 @@ def search_web(
     logger.debug(
         "chat_web tavily=completed received=%d usable=%d", len(response["results"]), len(hits)
     )
+    count = len(response["results"])
+    if not hits:
+        report(progress, "web_search", "warning", "Es wurden keine geeigneten Webtreffer gefunden.",
+               hit_count=count, reason="not_enough_evidence")
+    else:
+        message = "Ein Webtreffer gefunden." if count == 1 else f"{count} Webtreffer gefunden."
+        report(progress, "web_search", "completed", message, hit_count=count)
     # Nur die lokale Bewertung zerlegt Bindestrichwörter. Die geprüfte
     # Suchanfrage und die Datenschutzprüfung bleiben davon unberührt.
     words = _user_terms(ranking_query.replace("-", " "))
     terms = words - _GENERIC - {"algorithmus", "algorithm", "how", "what", "is", "the", "of"}
-    return select_results(
-        hits, terms or words, preferred_language, MAX_RESULTS,
-        topics=[topic_terms(group) for group in (groups or (ranking_query,))],
-        preferred_domain=preference.domain, preferred_category=preference.category,
-        required=preference.required,
-    )
+    with processing(progress if hits else None, "web_ranking",
+                    "Die Webtreffer werden nach Relevanz und Quellenmerkmalen bewertet.",
+                    failure="Die Webtreffer konnten nicht bewertet werden.", recoverable=True):
+        selected = select_results(
+            hits, terms or words, preferred_language, MAX_RESULTS,
+            topics=[topic_terms(group) for group in (groups or (ranking_query,))],
+            preferred_domain=preference.domain, preferred_category=preference.category,
+            required=preference.required,
+        )
+    if selected:
+        count = len(selected)
+        message = "Eine geeignete Webquelle ausgewählt." if count == 1 else f"{count} geeignete Webquellen ausgewählt."
+        report(progress, "web_ranking", "completed", message, source_count=count)
+    elif hits:
+        report(progress, "web_ranking", "warning", "Es wurden keine geeigneten Webquellen gefunden.",
+               source_count=0, reason="not_enough_evidence")
+    return selected

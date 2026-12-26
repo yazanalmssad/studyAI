@@ -5,6 +5,7 @@ from google.genai import types
 from sqlalchemy.orm import Session
 
 from app.services.chat_answer_service import answer_from_sources
+from app.services.chat_progress import ProgressCallback, processing, report
 from app.services.gemini_service import client
 from app.services.retrieval_service import search_chunks, search_subject_chunks
 
@@ -158,6 +159,7 @@ def answer_subject_question(
     top_k: int = 5,
     conversation_history: list[dict] | None = None,
     allow_web_search: bool = False,
+    progress: ProgressCallback | None = None,
 ) -> dict:
     """Beantwortet eine Frage anhand aller fertigen PDFs eines Fachs."""
 
@@ -174,15 +176,20 @@ def answer_subject_question(
             f"Aktuelle Frage: {question}"
         )
 
-    chunks = search_subject_chunks(
-        db=db,
-        question=retrieval_question,
-        subject_id=subject_id,
-        top_k=top_k,
-    )
+    with processing(progress, "pdf_retrieval", "Deine Vorlesungsunterlagen werden durchsucht.",
+                    failure="Deine Unterlagen konnten nicht durchsucht werden."):
+        chunks = search_subject_chunks(
+            db=db,
+            question=retrieval_question,
+            subject_id=subject_id,
+            top_k=top_k,
+        )
 
     if not chunks:
         logger.debug("chat_web privacy=skipped fallback=no_pdf_hits")
+        report(progress, "pdf_retrieval", "warning",
+               "Für dieses Fach sind noch keine passenden, fertig verarbeiteten Unterlagen verfügbar.",
+               chunk_count=0, reason="no_pdf_hits")
         return {
             "answer": (
                 "Für dieses Fach sind noch keine passenden, fertig "
@@ -191,4 +198,8 @@ def answer_subject_question(
             "sources": [],
         }
 
-    return answer_from_sources(question, history, chunks, allow_web_search)
+    count = len(chunks)
+    message = ("Ein potenziell relevanter Textabschnitt gefunden." if count == 1
+               else f"{count} potenziell relevante Textabschnitte gefunden.")
+    report(progress, "pdf_retrieval", "completed", message, chunk_count=count)
+    return answer_from_sources(question, history, chunks, allow_web_search, progress=progress)

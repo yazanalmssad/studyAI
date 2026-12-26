@@ -1,15 +1,17 @@
 import logging
+from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi.security import HTTPAuthorizationCredentials
 from google.genai.errors import APIError
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from app.core.dependencies import get_current_user
-from app.database import get_db
+from app.core.dependencies import bearer_scheme, get_current_user
+from app.database import SessionLocal, get_db
 from app.models.chat import Chat
 from app.models.chat_message import ChatMessage
 from app.models.subject import Subject
@@ -24,6 +26,8 @@ from app.schemas.chat import (
     MessageExchangeResponse,
 )
 from app.services.chat_generation_errors import GeminiFailure
+from app.services.chat_progress import ProgressCallback, processing, report
+from app.services.chat_stream import ChatStreamError, ChatStreamingResponse, ErrorEvent, ResultEvent, stream_events
 from app.services.rag_service import answer_subject_question
 
 
@@ -202,23 +206,31 @@ def send_message(
     """Erzeugt und speichert eine quellenbasierte RAG-Antwort."""
 
     chat = _get_owned_chat(db, chat_id, current_user.id)
+    return _process_message(db, chat, data)
+
+
+def _process_message(
+    db: Session, chat: Chat, data: ChatMessageCreate, progress: ProgressCallback | None = None,
+) -> MessageExchangeResponse:
     logger.debug("chat_web allow_web_search=%s", data.allow_web_search)
 
     try:
         # Die letzten Nachrichten werden rückwärts effizient begrenzt und
         # anschließend wieder in chronologische Reihenfolge gebracht.
-        recent_messages = db.scalars(
-            select(ChatMessage)
-            .where(ChatMessage.chat_id == chat.id)
-            .order_by(ChatMessage.created_at.desc(), ChatMessage.id.desc())
-            .limit(HISTORY_MESSAGE_LIMIT)
-        ).all()
-        recent_messages.reverse()
-
-        history = [
-            {"role": message.role, "content": message.content}
-            for message in recent_messages
-        ]
+        with processing(progress, "preparation", "Deine Frage wird vorbereitet.",
+                        failure="Deine Frage konnte nicht vorbereitet werden."):
+            recent_messages = db.scalars(
+                select(ChatMessage)
+                .where(ChatMessage.chat_id == chat.id)
+                .order_by(ChatMessage.created_at.desc(), ChatMessage.id.desc())
+                .limit(HISTORY_MESSAGE_LIMIT)
+            ).all()
+            recent_messages.reverse()
+            history = [
+                {"role": message.role, "content": message.content}
+                for message in recent_messages
+            ]
+        report(progress, "preparation", "completed", "Deine Frage ist vorbereitet.")
 
         # RAG und Gemini laufen vor den Datenbankänderungen. Bei einem Fehler
         # wird deshalb weder die Nutzerfrage noch eine Teilantwort gespeichert.
@@ -229,6 +241,7 @@ def send_message(
             top_k=5,
             conversation_history=history,
             allow_web_search=data.allow_web_search,
+            **({"progress": progress} if progress is not None else {}),
         )
 
         user_message = ChatMessage(
@@ -244,12 +257,22 @@ def send_message(
             sources=result["sources"],
         )
 
-        chat.updated_at = datetime.now(timezone.utc)
-        db.add_all([user_message, assistant_message])
-        db.commit()
+        with processing(progress, "persistence", "Deine Antwort wird gespeichert.",
+                        failure="Die Antwort konnte nicht gespeichert werden."):
+            chat.updated_at = datetime.now(timezone.utc)
+            db.add_all([user_message, assistant_message])
+            db.flush()
+            db.refresh(user_message)
+            db.refresh(assistant_message)
+            # Das Response-Schema vor dem Commit prüfen. Bei einem Fehler
+            # kann das komplette Nachrichtenpaar noch zurückgerollt werden.
+            response = MessageExchangeResponse(
+                user_message=ChatMessageResponse.model_validate(user_message),
+                assistant_message=ChatMessageResponse.model_validate(assistant_message),
+            )
+            db.commit()
         logger.debug("chat_web messages=committed sources=%d", len(result["sources"]))
-        db.refresh(user_message)
-        db.refresh(assistant_message)
+        report(progress, "persistence", "completed", "Die Antwort ist fertig.")
 
     except GeminiFailure as error:
         db.rollback()
@@ -269,13 +292,65 @@ def send_message(
             detail="Die RAG-Antwort konnte nicht erstellt werden.",
         ) from error
 
-    except SQLAlchemyError:
+    except Exception:
         db.rollback()
         raise
 
-    return MessageExchangeResponse(
-        user_message=ChatMessageResponse.model_validate(user_message),
-        assistant_message=ChatMessageResponse.model_validate(
-            assistant_message
-        ),
-    )
+    return response
+
+
+def get_chat_session_factory() -> Callable[[], Session]:
+    return SessionLocal
+
+
+@router.post(
+    "/{chat_id}/messages/stream",
+    response_class=ChatStreamingResponse,
+    responses={
+        200: {
+            "description": "SSE-Stream mit Statusereignissen und genau einem Ergebnis oder Fehler.",
+            "content": {"text/event-stream": {"schema": {"type": "string"}}},
+        },
+        401: {"description": "Anmeldung erforderlich oder ungültig"},
+        404: {"description": "Chat nicht gefunden"},
+    },
+)
+def stream_message(
+    chat_id: int,
+    data: ChatMessageCreate,
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)],
+    session_factory: Annotated[Callable[[], Session], Depends(get_chat_session_factory)],
+) -> ChatStreamingResponse:
+    """Beginnt erst nach JWT- und Eigentümerprüfung mit der SSE-Übertragung."""
+
+    with session_factory() as db:
+        user_id = get_current_user(credentials, db).id
+        _get_owned_chat(db, chat_id, user_id)
+
+    def work(progress: ProgressCallback) -> ResultEvent | ErrorEvent:
+        try:
+            with session_factory() as db:
+                # Nur IDs wechseln den Thread. Der Worker lädt und prüft den
+                # Chat erneut, falls er seit dem Start verändert wurde.
+                chat = _get_owned_chat(db, chat_id, user_id)
+                response = _process_message(db, chat, data, progress)
+            return ResultEvent(data=response)
+        except HTTPException as error:
+            if error.status_code == 404:
+                return ErrorEvent(data=ChatStreamError(
+                    code="chat_not_found", message="Chat nicht gefunden.",
+                ))
+            return ErrorEvent(data=ChatStreamError(
+                code="generation_unavailable", message="Die Antwort konnte nicht erstellt werden.",
+            ))
+        except SQLAlchemyError:
+            return ErrorEvent(data=ChatStreamError(
+                code="storage_error", message="Die Chatnachrichten konnten nicht verarbeitet werden.",
+            ))
+        except Exception:
+            logger.error("chat_stream processing_failed")
+            return ErrorEvent(data=ChatStreamError(
+                code="internal_error", message="Die Antwort konnte nicht erstellt werden.",
+            ))
+
+    return ChatStreamingResponse(stream_events(work))
