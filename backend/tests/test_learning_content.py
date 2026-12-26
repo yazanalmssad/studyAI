@@ -158,7 +158,7 @@ class LearningContentTests(unittest.TestCase):
         self.db.commit()
         self.generate.side_effect = [
             SimpleNamespace(parsed={"parts": [{
-                "question": "Wann ist die Abgabe?", "answerable": True,
+                "question": "Wann ist die Abgabe?", "answerable": True, "task": "explanation",
                 "pdf_answer": [{"text": "Freitag", "source_numbers": [1, 2, 3, 4]}],
                 "web_suitable": False,
                 "search_query": "",

@@ -3,6 +3,7 @@
 import logging
 import os
 import re
+from dataclasses import dataclass
 from urllib.parse import urldefrag
 
 from pydantic import HttpUrl, ValidationError
@@ -40,14 +41,15 @@ _PRIVATE = re.compile(
     r"\b(?:only|solely)\b.{0,50}\b(?:pdfs?|slides|documents?)\b",
     re.IGNORECASE | re.DOTALL,
 )
-_WORD = re.compile(r"[^\W\d_]+(?:-[^\W\d_]+)*")
+_WORD = re.compile(r"[^\W\d_][^\W_]*(?:-[^\W_]+)*")
 _DASHES = str.maketrans("‐‑–—", "----")
 _GENERIC = set(
     "was ist wie wo wann warum wer welche welchen welcher welches sind hat gibt es "
     "das die der ein eine von zu für und im in bei mit als aus dazu davon dabei "
     "erkläre mir bitte du kannst man funktioniert definition erklärung "
     "beispiel beispiele vorteile nachteile vergleich unterschied unterschiede "
-    "funktionsweise anwendung grundlagen bedeutung".split()
+    "funktionsweise anwendung grundlagen bedeutung berechne berechnen nenne "
+    "praktisch praktische praktisches jeweils begründe erkläre".split()
 )
 
 
@@ -55,7 +57,8 @@ def _user_terms(text: str) -> set[str]:
     # Gemini kann Bindestrichwörter unverändert, getrennt oder auf den
     # Fachbegriff verkürzt liefern. Keine beliebigen Teilzeichenketten zulassen.
     words = set(_WORD.findall(text.translate(_DASHES).casefold()))
-    return words.union(part for word in words for part in word.split("-"))
+    separated = {part for word in words for part in word.split("-")}
+    return words | separated | {word.casefold() for word in _topic_words(text)}
 
 
 def _input_block_reason(query: str, question: str) -> str | None:
@@ -110,11 +113,89 @@ _FILLERS = _GENERIC | set(
     "about there this it damit dasjenige dessen denn auch noch".split()
 )
 _MODIFIERS = {"vorteile", "nachteile", "beispiele", "unterschiede", "vergleich"}
+_TOPIC_MODIFIERS = set(
+    "aktuell aktuelle aktueller aktuellste neu neueste neuesten stabil stabile stabilen "
+    "veröffentlicht veröffentlichung veröffentlichten release released stable latest current".split()
+)
+_FOLLOW_UP = re.compile(
+    r"\b(?:beide[nrms]?|jeweilig\w*|dafür|diese[snmr]?|das\s+(?:erste|zweite|einfacher)|"
+    r"(?:erste|zweite)[snmr]?\s+(?:methode|verfahren)|hat das|(?:of|for) (?:both|them)|"
+    r"that example|the (?:first|second) (?:one|method))\b", re.I
+)
+_PUBLIC_DOMAINS = frozenset({
+    "python.org", "postgresql.org", "w3.org", "ietf.org", "arxiv.org",
+    "docs.python.org", "developer.mozilla.org", "developers.google.com",
+    "learn.microsoft.com", "docs.oracle.com", "docs.aws.amazon.com",
+})
+_SOURCE_CLAUSE = re.compile(
+    r"(?:^|(?<=[.!?])\s+)(?:verwende|nutze|bevorzuge|use|prefer)\s+([^!?]+?)(?:[!?]|$)",
+    re.I,
+)
+
+
+@dataclass(frozen=True)
+class SourcePreference:
+    domain: str | None = None
+    category: str | None = None
+    required: bool = False
+
+
+def source_preference(question: str) -> SourcePreference:
+    # Nur explizite Quellenwünsche des Nutzers und bekannte öffentliche Domains.
+    for match in _SOURCE_CLAUSE.finditer(question):
+        clause = match[1].casefold()
+        required = bool(re.search(r"\b(?:nur|ausschließlich|only|exclusively)\b", clause))
+        domains = re.findall(r"\b(?:[a-z0-9-]+\.)+[a-z]{2,}\b", clause)
+        if domains and len(domains) == 1 and domains[0] in _PUBLIC_DOMAINS:
+            return SourcePreference(domain=domains[0], required=required)
+        if domains:
+            return SourcePreference(required=required)
+        if re.search(r"\b(?:offiziell\w*|official)\b", clause):
+            domain = next((name + ".org" for name in ("python", "postgresql")
+                           if re.search(rf"\b{name}\b", clause)), None)
+            return SourcePreference(domain=domain, category="official", required=required)
+        if re.search(r"\b(?:wissenschaftlich\w*|hochschul\w*|universit\w*|academic|scholarly)\b", clause):
+            return SourcePreference(category="academic", required=required)
+    return SourcePreference()
+
+
+def public_source_topic(question: str, gap: str, preference: SourcePreference) -> str | None:
+    if not preference.domain or _restricted(question):
+        return None
+    names = set(preference.domain.split(".")[:-1]) - {"docs", "learn", "www", "developer", "developers"}
+    words = _topic_words(question)
+    if not re.search(r"\b(?:version\w*|release\w*|veröffentlicht\w*|published|released)\b", gap, re.I):
+        return None
+    if not any(w.casefold() in names for w in words):
+        return None
+    return " ".join(dict.fromkeys(w for w in words if w.casefold() in names | {
+        "aktuell", "aktuelle", "stabil", "stabile", "neueste", "version", "release", "stable", "latest",
+    }))
+
+
+def previous_user_question(history: list[dict[str, str]]) -> str:
+    return next((m["content"] for m in reversed(history) if m["role"] == "user"), "")
+
+
+def _restricted(text: str) -> bool:
+    return bool(_PRIVATE.search(text.translate(_DASHES)))
+
+
+def explicit_follow_up(question: str) -> bool:
+    return bool(_FOLLOW_UP.search(question))
+
+
+def topic_terms(query: str) -> set[str]:
+    terms = {w.casefold() for w in _topic_words(query)}
+    return terms - _MODIFIERS - _TOPIC_MODIFIERS
 
 
 def _topic_words(text: str) -> list[str]:
     # Schreibweise und Reihenfolge stammen immer aus der Nutzerfrage.
-    words = _WORD.findall(text.translate(_DASHES).replace("-", " "))
+    words = _WORD.findall(text.translate(_DASHES))
+    # Nummerierte Fachbegriffe bleiben am Stück. Alleinstehende Zahlen,
+    # etwa Koordinaten und nummerierte Listen, werden nie Suchbegriffe.
+    words = [part for w in words for part in re.split(r"-(?=[^\W\d_])", w)]
     return [w for w in words if len(w) >= 2 and w.casefold() not in _FILLERS]
 
 
@@ -125,7 +206,7 @@ def _selected_terms(text: str, proposal: list[str]) -> list[str]:
     for start, word in enumerate(terms):
         key = word.casefold()
         # Nur die Abkürzung aus der Frage übernehmen, niemals die Modellauflösung.
-        acronym = word.isupper() and len(word) >= 3 and any(
+        acronym = word.isalpha() and word.isupper() and len(word) >= 3 and any(
             "".join(w[0] for w in proposal[i:i + len(word)]) == key
             for i in range(len(proposal) - len(word) + 1)
         )
@@ -150,23 +231,27 @@ def build_search_query(
     proposal = proposal.strip().translate(_DASHES)
     # Klammern um Akronyme und Kommas sind nur Trennzeichen. Leerzeichen
     # vereinheitlichen, aber keine URLs, Nummern oder Steuerzeichen entfernen.
-    proposal = re.sub(r"[ (),]+", " ", proposal).strip()
+    if _restricted(proposal):
+        logger.debug("chat_web privacy=blocked reason=restricted_query")
+        return None
+    proposal = re.sub(r"(?<=[^\W\d_])-(?= )", "", proposal)
+    proposal = re.sub(r"[ (),;:„“”\"«»]+|(?<=[^\W\d_])/(?=[^\W\d_])", " ", proposal).strip()
     # Sensible Daten und ungültige Formate vor jeder Kürzung abweisen.
     reason = _input_block_reason(proposal, question)
     if reason:
         logger.debug("chat_web privacy=blocked reason=%s", reason)
         return None
 
-    words = _WORD.findall(proposal.casefold().replace("-", " "))
+    words = _topic_words(proposal.casefold())
     selected = _selected_terms(question, words)
     # Nur bei einer thematisch unselbständigen Folgefrage darf die letzte
     # geprüfte Nutzerfrage das Thema liefern. Keine PDF- oder Assistant-Texte.
-    if not selected and not _topic_words(question):
-        previous = next((m["content"] for m in reversed(history) if m["role"] == "user"), "")
-        if _PRIVATE.search(previous) or _PRIVATE.search(previous.translate(_DASHES)):
+    if explicit_follow_up(question) or (not selected and not _topic_words(question)):
+        previous = previous_user_question(history)
+        if _restricted(previous):
             logger.debug("chat_web privacy=blocked reason=restricted_history")
             return None
-        selected = _selected_terms(previous, words)
+        selected = _selected_terms(previous, words) or selected
     if not selected:
         logger.debug("chat_web privacy=blocked reason=terms_outside_user_questions")
         return None
@@ -175,8 +260,10 @@ def build_search_query(
     if focus is not None:
         # Die Teilfrage darf die geprüfte Auswahl nur eingrenzen. Sie ist
         # selbst keine Quelle für weitere Suchbegriffe.
-        words = _WORD.findall(focus.translate(_DASHES).casefold().replace("-", " "))
+        words = _WORD.findall(focus.translate(_DASHES).casefold()) + _topic_words(focus.casefold())
         selected = _selected_terms(" ".join(selected), words)
+        focus_order = {word: i for i, word in enumerate(dict.fromkeys(words))}
+        selected.sort(key=lambda word: focus_order.get(word.casefold(), len(words)))
         # Wiederholt das Modell die gesamte Mischfrage, grenzen die schon
         # belegten Teilfragen die Suche ein. Ein eigenständiger neuer Aspekt
         # zum selben Thema darf den gemeinsamen Fachbegriff weiter verwenden.
@@ -207,6 +294,14 @@ def focused_question(missing: str, query: str) -> str:
     ):
         return query
     return missing
+
+
+_ADVANTAGES = re.compile(r"\b(?:vor(?:teile)?-?\s+und\s+nachteile|"
+                         r"advantages\s+and\s+disadvantages|pros\s+and\s+cons)\b", re.I)
+
+
+def has_pros_and_cons(text: str) -> bool:
+    return bool(_ADVANTAGES.search(text))
 
 
 class SearchUnavailable(RuntimeError):
@@ -248,12 +343,31 @@ def _result(item: dict) -> SearchResult | None:
     )
 
 
-def search_web(query: str, *, preferred_language: str = "de") -> list[SearchResult]:
+def search_web(
+    query: str, *, preferred_language: str = "de",
+    groups: tuple[str, ...] = (), preference: SourcePreference = SourcePreference(),
+    current_release: bool = False,
+) -> list[SearchResult]:
     """Ein SDK-Aufruf ohne Volltexte, automatische Parameterwahl oder Folgesuche."""
     key = os.getenv("TAVILY_API_KEY", "").strip()
     if not key:
         logger.debug("chat_web tavily=skipped reason=missing_key")
         raise SearchUnavailable()
+    options = {}
+    if preference.domain:
+        options = {
+            "include_domains": [preference.domain],
+            "include_domains_mode": "restrict" if preference.required else "prefer",
+        }
+    ranking_query = query
+    if len(groups) > 1:
+        # Nur die Anwendung schreibt Suchoperatoren. Jede Gruppe wurde bereits
+        # separat geprüft. Mehrere Themen bleiben Alternativen derselben Suche.
+        query = " OR ".join(f"({group})" for group in groups)
+    if current_release:
+        # Feste Suchbegriffe präzisieren den öffentlichen Informationsbedarf.
+        # Die Nutzerdaten in query wurden zuvor separat geprüft.
+        query = f"{query} latest stable release date"
     try:
         with TavilyClient(api_key=key) as client:
             logger.debug("chat_web tavily=started")
@@ -265,6 +379,7 @@ def search_web(query: str, *, preferred_language: str = "de") -> list[SearchResu
                 include_answer=False,
                 include_raw_content=False,
                 timeout=TIMEOUT,
+                **options,
             )
     except Exception as error:
         # SDK- und Transportfehler können vertrauliche Requestdaten enthalten.
@@ -292,6 +407,11 @@ def search_web(query: str, *, preferred_language: str = "de") -> list[SearchResu
     )
     # Nur die lokale Bewertung zerlegt Bindestrichwörter. Die geprüfte
     # Suchanfrage und die Datenschutzprüfung bleiben davon unberührt.
-    words = _user_terms(query.replace("-", " "))
+    words = _user_terms(ranking_query.replace("-", " "))
     terms = words - _GENERIC - {"algorithmus", "algorithm", "how", "what", "is", "the", "of"}
-    return select_results(hits, terms or words, preferred_language, MAX_RESULTS)
+    return select_results(
+        hits, terms or words, preferred_language, MAX_RESULTS,
+        topics=[topic_terms(group) for group in (groups or (ranking_query,))],
+        preferred_domain=preference.domain, preferred_category=preference.category,
+        required=preference.required,
+    )

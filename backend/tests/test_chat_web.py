@@ -17,7 +17,7 @@ from app.services import web_search_service as web
 
 def supported(question, text, numbers):
     return {
-        "question": question, "answerable": True,
+        "question": question, "answerable": True, "task": "explanation",
         "pdf_answer": [{"text": text, "source_numbers": list(numbers)}],
         "web_suitable": False, "search_query": "",
     }
@@ -25,7 +25,7 @@ def supported(question, text, numbers):
 
 def missing(question, query, suitable=True):
     return {
-        "question": question, "answerable": False, "pdf_answer": [],
+        "question": question, "answerable": False, "task": "explanation", "pdf_answer": [],
         "web_suitable": suitable, "search_query": query,
     }
 
@@ -95,7 +95,7 @@ class WebFallbackTests(unittest.TestCase):
         schema = _transformers.t_schema(None, self.generate.call_args.kwargs["config"].response_schema)
         self.assertEqual(["parts"], schema.required)
         self.assertEqual(1, schema.properties["parts"].min_items)
-        self.assertEqual({"question", "answerable", "pdf_answer", "web_suitable", "search_query"},
+        self.assertEqual({"question", "answerable", "task", "pdf_answer", "web_suitable", "search_query"},
                          set(schema.properties["parts"].items.required))
 
     def test_new_chat_keeps_page_two_and_limits_overbroad_proposal_to_missing_part(self):
@@ -144,7 +144,7 @@ class WebFallbackTests(unittest.TestCase):
             result = self.ask("Was ist ein Graph, was ist ein Baum und was ist eine Liste?")
         self.assertIn("status=insufficient", "\n".join(logs.output))
         self.search.assert_called_once()
-        self.assertEqual("Graph Baum", self.search.call_args.kwargs["query"])
+        self.assertEqual("(Graph) OR (Baum)", self.search.call_args.kwargs["query"])
         self.assertEqual(2, self.generate.call_count)
         self.assertEqual("Was ist ein Graph?\nWas ist ein Baum?",
                          json.loads(self.generate.call_args.kwargs["contents"])["question"])

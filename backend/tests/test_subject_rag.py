@@ -105,7 +105,7 @@ class SubjectRetrievalTests(unittest.TestCase):
 class SubjectRAGServiceTests(unittest.TestCase):
     def pdf_answer(self, text):
         return SimpleNamespace(parsed={"parts": [{
-            "question": "Fachfrage", "answerable": True,
+            "question": "Fachfrage", "answerable": True, "task": "explanation",
             "pdf_answer": [{"text": text, "source_numbers": [1]}],
             "web_suitable": False,
             "search_query": "",

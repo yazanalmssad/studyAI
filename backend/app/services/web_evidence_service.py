@@ -2,13 +2,20 @@
 
 import logging
 import re
+import textwrap
 import unicodedata
 from decimal import Decimal
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 
 logger = logging.getLogger("uvicorn.error.studyai.web")
+TaskKind = Literal[
+    "definition", "explanation", "comparison", "advantage", "disadvantage",
+    "example", "reason", "calculation",
+    "current_release", "release_date",
+]
 
 
 class Evidence(BaseModel):
@@ -16,6 +23,9 @@ class Evidence(BaseModel):
 
     source_index: int
     quote: str = Field(description="Wörtliche, zusammenhängende Stelle aus text, maximal 240 Zeichen.")
+    excerpt_index: int | None = Field(
+        default=None, description="Index eines vorgegebenen Originalausschnitts; quote ist dann leer."
+    )
 
 
 class WebSection(BaseModel):
@@ -25,6 +35,10 @@ class WebSection(BaseModel):
     text: str
     standalone: bool = Field(
         description="Bleibt die Aussage ohne andere Abschnitte vollständig und widerspruchsfrei?"
+    )
+    task_id: int = Field(default=1, description="ID genau einer angeforderten Teilaufgabe.")
+    application: Literal["source", "illustration", "calculation"] = Field(
+        default="source", description="Quellenaussage, eigene Veranschaulichung oder Rechnung."
     )
 
 
@@ -59,7 +73,7 @@ class WebAnswer(BaseModel):
 
 _TRANSLATION = str.maketrans({
     "“": '"', "”": '"', "„": '"', "’": "'", "‘": "'", "‐": "-", "‑": "-",
-    "−": "-", "\u00ad": None, "\u200b": None,
+    "−": "-", "\u00ad": None, "\u200b": None, "«": '"', "»": '"',
 })
 
 
@@ -76,6 +90,16 @@ def quote_matches(quote: str, source: str) -> bool:
     return bool(re.search(
         r"(?<!\w)(?<!\d[.,])" + re.escape(quote) + r"(?!\w|[.,]\d)", normalize(source)
     ))
+
+
+def original_excerpts(source: str) -> list[str]:
+    """Nummerierbare Ausschnitte mit überprüfbarem, unverändertem Wortlaut."""
+    excerpts = []
+    for sentence in re.split(r"(?<=[.!?;])\s+|\n+", normalize(source)):
+        excerpts.extend(part for part in textwrap.wrap(
+            sentence, width=220, break_on_hyphens=False, break_long_words=False,
+        ) if quote_matches(part, source))
+    return excerpts
 
 
 _NUMBER = re.compile(
@@ -105,7 +129,7 @@ def _values(text: str) -> list[tuple[Decimal, str]]:
 def _labelled_values(text: str) -> dict[str, set]:
     """Eindeutige Wort-Zahl-Paare in einfachen Sätzen, keine semantische Analyse."""
     labels = {}
-    for clause in re.split(r"(?<=[.!?;])\s+|,\s+(?:während|whereas|while)\s+", text):
+    for clause in re.split(r"(?<=[.!?;])\s+|\n+|,?\s+(?:während|whereas|while)\s+", text):
         values = set(_values(clause))
         if len(values) == 1:
             for word in re.findall(r"[^\W\d_]{4,}", clause.casefold()):
@@ -156,7 +180,9 @@ def numbers_supported(text: str, quotes: str) -> bool:
     return True
 
 
-def repeated_or_leaked(text: str, previous: list[str], quotes: str) -> bool:
+def repeated_or_leaked(
+    text: str, previous: list[str], quotes: str, *, illustration: bool = False
+) -> bool:
     """Erkennt Wiederholungen und kopierte Beispiele ohne passenden Webbeleg."""
     words = re.findall(r"\w+", normalize(text).casefold())
     if not words:
@@ -168,12 +194,13 @@ def repeated_or_leaked(text: str, previous: list[str], quotes: str) -> bool:
         other = set(re.findall(r"\w+", normalized))
         if len(vocabulary & other) / len(vocabulary | other) >= 0.85:
             return True
-        # Auch eine kürzere Wiederholung eines vorherigen Beispiels erkennen.
-        if any(" ".join(words[i:i + 4]) in normalized for i in range(len(words) - 3)):
+        # Gemeinsame Einleitungen wie „Ein praktisches Beispiel für“ sind
+        # bei getrennten Aufgaben normal. Längere wortgleiche Stellen bleiben gesperrt.
+        if any(" ".join(words[i:i + 7]) in normalized for i in range(len(words) - 6)):
             return True
         examples = set(re.findall(r'"(\w+)"', normalized))
         if len((vocabulary & examples) - evidence_words) >= 2:
             return True
     # Wörtliche Beispiele im Antworttext brauchen einen eigenen Wortlaut im Beleg.
-    return any(fragment.casefold() not in quotes.casefold()
+    return not illustration and any(fragment.casefold() not in quotes.casefold()
                for fragment in re.findall(r'"([^"]+)"', normalize(text)))

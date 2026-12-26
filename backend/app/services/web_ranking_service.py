@@ -11,7 +11,7 @@ logger = logging.getLogger("uvicorn.error.studyai.web")
 
 # Häufige Funktionswörter unterscheiden die Sprache auch bei englischen Fachbegriffen.
 _WORDS = {
-    "de": "wie was welche funktioniert erkläre ist sind der die das ein eine einen mit und oder von im für auf zu den wird durch bei verwendet",
+    "de": "wie was welche funktioniert erkläre ist sind der die das ein eine einen mit und oder von im für auf zu den wird durch bei verwendet mir jeweils beide beiden sowie nenne berechne zwischen sich kann können diese beim anhand möglichst wann",
     "en": "how what why explain does is are the a an with and or of in for to using uses this that which by from we",
     "fr": "comment pourquoi expliquer est sont le la les des du une un pour avec et dans sur qui cette",
     "es": "cómo qué explicar es son el la los las un una para con en que del por se utiliza",
@@ -125,6 +125,23 @@ def source_category(hit: SearchResult) -> str:
     return _provenance(urlsplit(hit.url).hostname or "", (hit.title + " " + hit.content).casefold())[0]
 
 
+def matches_preference(hit: SearchResult, domain: str | None, category: str | None) -> bool:
+    if domain:
+        host = urlsplit(hit.url).hostname or ""
+        return host == domain or host.endswith("." + domain)
+    if category == "academic":
+        return source_category(hit) in {"research", "paper", "publisher"}
+    return category == "official" and source_category(hit) == "official"
+
+
+def covers_topic(hit: SearchResult, terms: set[str]) -> bool:
+    if not terms:
+        return True
+    tokens = _tokens(hit.title + " " + hit.content)
+    tokens |= frozenset(re.findall(r"[^\W_]+(?:-[^\W_]+)*", (hit.title + " " + hit.content).casefold()))
+    return terms <= tokens
+
+
 def log_source_mix(stage: str, hits: list[SearchResult]) -> None:
     # Nur Kategorien zählen. Keine URL, Suchbegriffe oder Textauszüge protokollieren.
     counts = Counter(source_category(hit) for hit in hits)
@@ -138,7 +155,9 @@ def log_source_mix(stage: str, hits: list[SearchResult]) -> None:
 def _tokens(text: str) -> frozenset[str]:
     # Auch ein lateinisches Akronym direkt vor chinesischen Zeichen ist ein Wort.
     separated = re.sub(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]+", r" \g<0> ", text)
-    return frozenset(re.findall(r"[^\W\d_]+", separated.casefold()))
+    words = frozenset(re.findall(r"[^\W\d_]+", separated.casefold()))
+    identifiers = re.findall(r"[^\W\d_][^\W_]*(?:-\d[^\W_]*)*", separated.casefold())
+    return words | frozenset(word for word in identifiers if any(c.isdigit() for c in word))
 
 
 def _candidate(hit: SearchResult, terms: set[str], preferred: str) -> _Candidate | None:
@@ -197,15 +216,26 @@ def _similar(a: _Candidate, b: _Candidate) -> bool:
 
 
 def select_results(
-    hits: list[SearchResult], terms: set[str], preferred: str, limit: int
+    hits: list[SearchResult], terms: set[str], preferred: str, limit: int, *,
+    topics: list[set[str]] | None = None, preferred_domain: str | None = None,
+    preferred_category: str | None = None, required: bool = False,
 ) -> list[SearchResult]:
     """Erst fachlich auswählen, dann Duplikate und einseitige Herkunft begrenzen."""
     if preferred not in _MARKERS and preferred not in _SCRIPTS:
         preferred = "de"
     log_source_mix("candidates", hits)
+    topic_requires_exact_match = topics and (
+        len(topics) > 1 or any(char.isdigit() for topic in topics for word in topic for char in word)
+    )
     candidates = []
     for hit in hits:
-        candidate = _candidate(hit, terms, preferred)
+        if required and not matches_preference(hit, preferred_domain, preferred_category):
+            continue
+        indices = [i for i, topic in enumerate(topics or []) if covers_topic(hit, topic)]
+        if topic_requires_exact_match and not indices:
+            continue
+        relevant = topics[indices[0]] if topics and indices else terms
+        candidate = _candidate(hit, relevant or terms, preferred)
         if candidate:
             candidates.append(candidate)
 
@@ -227,14 +257,21 @@ def select_results(
         c.origin for c in unique
         if c.language in languages and c.relevance >= 32 and _POINTS[c.category] >= 0
     }
-    if len(origins) >= 2:
+    if len(origins) >= 2 and len(topics or []) < 2 and not (preferred_domain or preferred_category):
         unique = [c for c in unique if c.language in languages or c.language == "und"]
 
     selected = []
     counts = Counter()
+    covered = set()
     while unique and len(selected) < limit:
         # Sechs Punkte Abzug pro bereits gewähltem Treffer desselben Anbieters.
-        best = max(unique, key=lambda c: c.points - 6 * counts[c.origin])
+        def rank(candidate):
+            uncovered = sum(i not in covered and covers_topic(candidate.result, topic)
+                            for i, topic in enumerate(topics or []))
+            preferred_hit = matches_preference(candidate.result, preferred_domain, preferred_category)
+            return uncovered, candidate.points + 30 * preferred_hit - 6 * counts[candidate.origin]
+
+        best = max(unique, key=rank)
         unique.remove(best)
         logger.debug(
             "chat_web rank=%d domain=%s category=%s language=%s points=%.1f",
@@ -243,6 +280,7 @@ def select_results(
         )
         counts[best.origin] += 1
         selected.append(best.result)
+        covered.update(i for i, topic in enumerate(topics or []) if covers_topic(best.result, topic))
     logger.debug(
         "chat_web ranking preferred=%s candidates=%d relevant=%d duplicates=%d selected=%d",
         preferred, len(hits), len(candidates), duplicates, len(selected),
