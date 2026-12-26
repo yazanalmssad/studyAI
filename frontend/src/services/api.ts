@@ -1,5 +1,7 @@
 
- // Basisadresse unseres lokalen FastAPI-Backends.
+import { ChatStreamError, receiveChatExchange, type ChatStatus } from "./chatStream.ts";
+
+// Basisadresse unseres lokalen FastAPI-Backends.
 const API_URL = "http://127.0.0.1:8000";
 
 // Erstellt den Authorization-Header für geschützte API-Anfragen.
@@ -846,13 +848,23 @@ export async function deleteExam(
   }
 }
 
-export interface ChatSource {
+export interface ChatPdfSource {
+  type?: "pdf";
   chunk_id: number;
   document_id: number;
   filename: string;
   page: number;
   text: string;
 }
+
+export interface ChatWebSource {
+  type: "web";
+  title: string;
+  url: string;
+  text: string;
+}
+
+export type ChatSource = ChatPdfSource | ChatWebSource;
 
 export type ChatMessageRole = "user" | "assistant";
 
@@ -913,9 +925,11 @@ export async function getSubjectChats(
 export async function getChat(
   chatId: number,
   token: string,
+  signal?: AbortSignal,
 ): Promise<ChatDetail> {
   const response = await fetch(`${API_URL}/api/chats/${chatId}`, {
     headers: authHeaders(token),
+    signal,
   });
 
   if (!response.ok) {
@@ -997,6 +1011,32 @@ export async function sendChatMessage(
   }
 
   return response.json();
+}
+
+export async function streamChatMessage(
+  chatId: number,
+  content: string,
+  token: string,
+  allowWebSearch: boolean,
+  signal: AbortSignal,
+  onStatus: (status: ChatStatus) => void,
+): Promise<MessageExchange> {
+  try {
+    const response = await fetch(`${API_URL}/api/chats/${chatId}/messages/stream`, {
+      method: "POST",
+      headers: {
+        ...authHeaders(token),
+        "Content-Type": "application/json",
+        Accept: "text/event-stream",
+      },
+      body: JSON.stringify({ content, allow_web_search: allowWebSearch }),
+      signal,
+    });
+    return await receiveChatExchange(response, chatId, onStatus, signal);
+  } catch (error) {
+    if (signal.aborted || error instanceof ChatStreamError) throw error;
+    throw new ChatStreamError("Die Verbindung zum Chat wurde unterbrochen. Der Verlauf wird aktualisiert.", true);
+  }
 }
 
 

@@ -1,17 +1,19 @@
 import {
   Bot,
-  BookOpen,
   CircleAlert,
+  Globe,
   Loader2,
   MessageSquareText,
   Pencil,
   Plus,
   Send,
   Sparkles,
+  Square,
   Trash2,
 } from "lucide-react";
 import {
   useEffect,
+  useId,
   useRef,
   useState,
   type FormEvent,
@@ -42,6 +44,9 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import MarkdownContent from "@/components/MarkdownContent";
+import ChatProgress from "@/components/chat/ChatProgress";
+import ChatSources from "@/components/chat/ChatSources";
+import { numberChatSources } from "@/lib/chatSources";
 import { cn } from "@/lib/utils";
 import {
   createChat,
@@ -49,11 +54,11 @@ import {
   getChat,
   getSubjectChats,
   renameChat,
-  sendChatMessage,
   type Chat,
   type ChatDetail,
   type ChatMessage,
 } from "@/services/api";
+import { ChatSender, mergeChatMessages, updateChatProgress, type ChatProgressStep } from "@/services/chatSend";
 
 interface ChatSectionProps {
   subjectId: number;
@@ -77,53 +82,42 @@ function formatMessageTime(date: string) {
   }).format(new Date(date));
 }
 
-function MessageBubble({ message }: { message: ChatMessage }) {
-  const isUser = message.role === "user";
-
+function UserMessage({ content, createdAt, steps }: {
+  content: string;
+  createdAt?: string;
+  steps?: ChatProgressStep[];
+}) {
   return (
-    <article className={cn("flex gap-3", isUser && "justify-end")}>
-      {!isUser && (
-        <span className="mt-1 grid size-8 shrink-0 place-items-center rounded-lg bg-blue-600 text-white">
-          <Bot className="size-4" aria-hidden="true" />
-        </span>
-      )}
-
-      <div className={cn("max-w-[88%] sm:max-w-[80%]", isUser && "text-right")}>
-        <div
-          className={cn(
-            "rounded-2xl px-4 py-3 text-left text-base shadow-sm",
-            isUser
-              ? "rounded-br-md bg-blue-600 text-white"
-              : "rounded-bl-md border bg-white text-slate-800",
-          )}
-        >
-          {isUser ? (
-            <p className="whitespace-pre-wrap leading-7">{message.content}</p>
-          ) : (
-            <MarkdownContent content={message.content} />
-          )}
-        </div>
-
-        {!isUser && message.sources.length > 0 && (
-          <div className="mt-3 space-y-2 text-left">
-            <p className="flex items-center gap-2 text-sm font-semibold text-slate-700">
-              <BookOpen className="size-4 text-blue-600" aria-hidden="true" />
-              Quellen
-            </p>
-            {message.sources.map((source, index) => (
-              <details key={`${source.chunk_id}-${index}`} className="group rounded-lg border bg-white text-sm">
-                <summary className="cursor-pointer list-none px-3 py-2.5 font-medium text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">
-                  <span className="text-blue-700">[Quelle {index + 1}]</span>{" "}
-                  {source.filename} · Seite {source.page}
-                </summary>
-                <p className="border-t bg-slate-50 px-3 py-3 leading-6 text-slate-600">
-                  {source.text}
-                </p>
-              </details>
-            ))}
-          </div>
+    <article className="flex justify-end">
+      <div className="max-w-[88%] min-w-0 text-right sm:max-w-[80%]">
+        <p className="whitespace-pre-wrap break-words rounded-2xl rounded-br-md bg-blue-600 px-4 py-3 text-left leading-7 text-white shadow-sm">
+          {content}
+        </p>
+        {steps && <ChatProgress steps={steps} complete={Boolean(createdAt)} />}
+        {createdAt && (
+          <time dateTime={createdAt} className="mt-1.5 block text-xs text-slate-400">
+            {formatMessageTime(createdAt)}
+          </time>
         )}
+      </div>
+    </article>
+  );
+}
 
+function MessageBubble({ message, steps }: { message: ChatMessage; steps?: ChatProgressStep[] }) {
+  if (message.role === "user") {
+    return <UserMessage content={message.content} createdAt={message.created_at} steps={steps} />;
+  }
+  const sources = numberChatSources(message);
+  return (
+    <article className="flex gap-3">
+      <span className="mt-1 grid size-8 shrink-0 place-items-center rounded-lg bg-blue-600 text-white">
+        <Bot className="size-4" aria-hidden="true" />
+      </span>
+      <div className="max-w-[88%] min-w-0 sm:max-w-[80%]">
+        <MarkdownContent content={message.content} sources={sources}
+          className="break-words rounded-2xl rounded-bl-md border bg-white px-4 py-3 text-base text-slate-800 shadow-sm" />
+        <ChatSources sources={sources} />
         <time dateTime={message.created_at} className="mt-1.5 block text-xs text-slate-400">
           {formatMessageTime(message.created_at)}
         </time>
@@ -136,6 +130,8 @@ export default function ChatSection({ subjectId, subjectName, token }: ChatSecti
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const mountedRef = useRef(true);
   const activeChatIdRef = useRef<number | null>(null);
+  const tooltipId = useId();
+  const [sender] = useState(() => new ChatSender());
 
   const [chats, setChats] = useState<Chat[]>([]);
   const [activeChatId, setActiveChatId] = useState<number | null>(null);
@@ -144,6 +140,13 @@ export default function ChatSection({ subjectId, subjectName, token }: ChatSecti
   const [loadingChats, setLoadingChats] = useState(true);
   const [loadingChat, setLoadingChat] = useState(true);
   const [sending, setSending] = useState(false);
+  const [allowWebSearch, setAllowWebSearch] = useState(false);
+  const [pending, setPending] = useState<{ content: string; steps: ChatProgressStep[] } | null>(null);
+  const [failed, setFailed] = useState<{ content: string; steps: ChatProgressStep[] } | null>(null);
+  const [announcement, setAnnouncement] = useState("");
+  const [progressByMessage, setProgressByMessage] = useState<Record<number, ChatProgressStep[]>>({});
+  const [notice, setNotice] = useState("");
+  const [historyVersion, setHistoryVersion] = useState(0);
   const [actionLoading, setActionLoading] = useState(false);
   const [error, setError] = useState("");
 
@@ -158,12 +161,9 @@ export default function ChatSection({ subjectId, subjectName, token }: ChatSecti
 
     return () => {
       mountedRef.current = false;
+      sender.discard();
     };
-  }, []);
-
-  useEffect(() => {
-    activeChatIdRef.current = activeChatId;
-  }, [activeChatId]);
+  }, [sender, subjectId, token]);
 
   useEffect(() => {
     let active = true;
@@ -172,6 +172,7 @@ export default function ChatSection({ subjectId, subjectName, token }: ChatSecti
       .then((data) => {
         if (active) {
           setChats(data);
+          activeChatIdRef.current = data[0]?.id ?? null;
           setActiveChatId(data[0]?.id ?? null);
           setError("");
         }
@@ -193,40 +194,51 @@ export default function ChatSection({ subjectId, subjectName, token }: ChatSecti
   useEffect(() => {
     if (activeChatId === null) return;
 
-    let active = true;
+    const request = new AbortController();
+    const current = () => !request.signal.aborted && activeChatIdRef.current === activeChatId;
 
-    getChat(activeChatId, token)
+    getChat(activeChatId, token, request.signal)
       .then((data) => {
-        if (active) {
+        if (current()) {
           setActiveChat(data);
           setError("");
         }
       })
       .catch((err) => {
-        if (active) {
+        if (current()) {
+          activeChatIdRef.current = null;
           setActiveChat(null);
           setActiveChatId(null);
           setError(err instanceof Error ? err.message : "Chat konnte nicht geladen werden.");
         }
       })
       .finally(() => {
-        if (active) setLoadingChat(false);
+        if (current()) setLoadingChat(false);
       });
 
     return () => {
-      active = false;
+      request.abort();
     };
-  }, [activeChatId, token]);
+  }, [activeChatId, token, historyVersion]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ block: "end" });
-  }, [activeChat?.messages.length, loadingChat, sending]);
+  }, [activeChat?.messages.length, loadingChat, announcement, sending]);
 
-  function selectChat(chatId: number) {
-    if (chatId === activeChatId || sending) return;
+  function selectChat(chatId: number | null) {
+    if (chatId === activeChatIdRef.current) return;
+    sender.discard();
+    activeChatIdRef.current = chatId;
     setActiveChatId(chatId);
     setActiveChat(null);
-    setLoadingChat(true);
+    setLoadingChat(chatId !== null);
+    setSending(false);
+    setPending(null);
+    setFailed(null);
+    setAnnouncement("");
+    setProgressByMessage({});
+    setDraft("");
+    setNotice("");
     setError("");
   }
 
@@ -239,12 +251,11 @@ export default function ChatSection({ subjectId, subjectName, token }: ChatSecti
       setActionLoading(true);
       setError("");
       const created = await createChat(subjectId, title, token);
+      if (!mountedRef.current) return;
       setChats((current) => [created, ...current]);
       setNewTitle("");
       setCreateOpen(false);
-      setActiveChatId(created.id);
-      setActiveChat(null);
-      setLoadingChat(true);
+      selectChat(created.id);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Chat konnte nicht erstellt werden.");
     } finally {
@@ -293,11 +304,8 @@ export default function ChatSection({ subjectId, subjectName, token }: ChatSecti
       const remaining = chats.filter((chat) => chat.id !== deleteTarget.id);
       setChats(remaining);
 
-      if (activeChatId === deleteTarget.id) {
-        const nextChatId = remaining[0]?.id ?? null;
-        setActiveChatId(nextChatId);
-        setActiveChat(null);
-        setLoadingChat(nextChatId !== null);
+      if (activeChatIdRef.current === deleteTarget.id) {
+        selectChat(remaining[0]?.id ?? null);
       }
 
       setDeleteTarget(null);
@@ -308,51 +316,57 @@ export default function ChatSection({ subjectId, subjectName, token }: ChatSecti
     }
   }
 
-  async function handleSend(event: FormEvent<HTMLFormElement>) {
+  function handleSend(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const content = draft.trim();
-    const targetChatId = activeChatId;
-    if (!content || targetChatId === null || sending) return;
+    const chatId = activeChatIdRef.current;
+    if (!content || chatId === null || activeChat?.id !== chatId || loadingChat || sending) return;
 
-    try {
-      setSending(true);
-      setError("");
-      const exchange = await sendChatMessage(targetChatId, content, token);
-
-      // Bei einem Fach- oder Chatwechsel darf die Antwort nicht in der
-      // inzwischen geöffneten Unterhaltung erscheinen.
-      if (!mountedRef.current || activeChatIdRef.current !== targetChatId) return;
-
-      setActiveChat((current) => {
-        if (!current || current.id !== targetChatId) return current;
-        return {
-          ...current,
-          messages: [
-            ...current.messages,
-            exchange.user_message,
-            exchange.assistant_message,
-          ],
-        };
-      });
-      setDraft("");
-
-      const activityDate = exchange.assistant_message.created_at;
-      setChats((current) => {
-        const updated = current.map((chat) =>
-          chat.id === targetChatId ? { ...chat, updated_at: activityDate } : chat,
-        );
-        return updated.sort(
-          (left, right) =>
-            new Date(right.updated_at).getTime() - new Date(left.updated_at).getTime(),
-        );
-      });
-    } catch (err) {
-      if (mountedRef.current && activeChatIdRef.current === targetChatId) {
-        setError(err instanceof Error ? err.message : "Nachricht konnte nicht gesendet werden.");
-      }
-    } finally {
-      if (mountedRef.current) setSending(false);
-    }
+    let steps: ChatProgressStep[] = [];
+    void sender.send(chatId, content, token, allowWebSearch, {
+      onStart: () => {
+        setSending(true);
+        setError("");
+        setNotice("");
+        setFailed(null);
+        setPending({ content, steps });
+        setAnnouncement("");
+        setDraft("");
+      },
+      onStatus: (status) => {
+        steps = updateChatProgress(steps, status);
+        setPending({ content, steps });
+        setAnnouncement(status.message);
+      },
+      onResult: (exchange) => {
+        const activity = exchange.assistant_message.created_at;
+        if (steps.length) {
+          const completedSteps = steps;
+          setProgressByMessage((current) => ({ ...current, [exchange.user_message.id]: completedSteps }));
+        }
+        setActiveChat((current) => current?.id === chatId
+          ? { ...current, updated_at: activity, messages: mergeChatMessages(current.messages, exchange) }
+          : current);
+        setChats((current) => current
+          .map((chat) => chat.id === chatId ? { ...chat, updated_at: activity } : chat)
+          .sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at)));
+        setPending(null);
+        setAnnouncement("Antwort gespeichert.");
+      },
+      onFailure: (message, refreshing) => {
+        setPending(null);
+        setAnnouncement("");
+        if (refreshing) setNotice(message);
+        else {
+          setError(message);
+          if (steps.length) setFailed({ content, steps });
+          setDraft(content);
+        }
+      },
+      onRefresh: setActiveChat,
+      onRefreshFailure: () => setNotice("Der Verlauf konnte noch nicht aktualisiert werden. Öffne den Chat erneut oder lade den Verlauf neu."),
+      onFinish: () => setSending(false),
+    });
   }
 
   function handleComposerKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
@@ -409,7 +423,7 @@ export default function ChatSection({ subjectId, subjectName, token }: ChatSecti
                       <button
                         type="button"
                         onClick={() => selectChat(chat.id)}
-                        disabled={sending}
+                        aria-current={isActive ? "true" : undefined}
                         className={cn(
                           "min-w-0 flex-1 rounded-lg px-3 py-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500",
                           isActive ? "text-blue-950" : "text-slate-700 hover:bg-slate-100",
@@ -472,15 +486,16 @@ export default function ChatSection({ subjectId, subjectName, token }: ChatSecti
             <>
               <header className="border-b bg-white px-4 py-3 sm:px-5">
                 <h5 className="truncate font-semibold text-slate-950">{activeChat?.title}</h5>
-                <p className="mt-0.5 text-xs text-slate-500">Antworten aus deinen verarbeiteten Unterlagen</p>
               </header>
 
-              <div className="min-h-0 flex-1 overflow-y-auto px-4 py-5 sm:px-6" aria-live="polite">
-                {activeChat && activeChat.messages.length > 0 ? (
+              <div className="min-h-0 flex-1 overflow-y-auto px-4 py-5 sm:px-6">
+                {(activeChat?.messages.length || pending || failed) ? (
                   <div className="space-y-6">
-                    {activeChat.messages.map((message) => (
-                      <MessageBubble key={message.id} message={message} />
+                    {activeChat?.messages.map((message) => (
+                      <MessageBubble key={message.id} message={message} steps={progressByMessage[message.id]} />
                     ))}
+                    {pending && <UserMessage key="pending" content={pending.content} steps={pending.steps} />}
+                    {failed && <UserMessage key="failed" content={failed.content} steps={failed.steps} />}
                   </div>
                 ) : (
                   <div className="flex min-h-72 items-center justify-center text-center">
@@ -496,19 +511,26 @@ export default function ChatSection({ subjectId, subjectName, token }: ChatSecti
                   </div>
                 )}
 
-                {sending && (
-                  <div className="mt-6 flex items-center gap-3 text-sm text-slate-600" role="status">
-                    <span className="grid size-8 place-items-center rounded-lg bg-blue-100 text-blue-700">
-                      <Loader2 className="size-4 animate-spin" aria-hidden="true" />
-                    </span>
-                    StudyAI durchsucht deine Unterlagen …
+                {notice && (
+                  <div className="mt-4 flex flex-wrap items-center gap-2 rounded-lg border bg-white px-3 py-2 text-sm text-slate-600">
+                    <p role="status" className="min-w-0 flex-1">{notice}</p>
+                    <Button type="button" variant="ghost" size="sm" disabled={sending} onClick={() => {
+                      setLoadingChat(true);
+                      setHistoryVersion((version) => version + 1);
+                      setNotice("");
+                    }}>
+                      Verlauf neu laden
+                    </Button>
                   </div>
                 )}
+                <p role="status" className="sr-only">
+                  {announcement}
+                </p>
                 <div ref={messagesEndRef} />
               </div>
 
               <div className="border-t bg-white p-3 sm:p-4">
-                <form onSubmit={handleSend} className="flex items-end gap-2">
+                <form onSubmit={handleSend} className="space-y-2">
                   <Label htmlFor={`chat-message-${subjectId}`} className="sr-only">Nachricht an StudyAI</Label>
                   <textarea
                     id={`chat-message-${subjectId}`}
@@ -519,11 +541,44 @@ export default function ChatSection({ subjectId, subjectName, token }: ChatSecti
                     maxLength={4000}
                     rows={2}
                     disabled={sending}
-                    className="min-h-12 max-h-40 flex-1 resize-y rounded-xl border border-input bg-white px-3.5 py-3 text-base leading-6 text-slate-900 shadow-sm outline-none transition placeholder:text-slate-400 focus:border-blue-500 focus:ring-2 focus:ring-blue-100 disabled:cursor-not-allowed disabled:opacity-60"
+                    className="min-h-12 max-h-40 w-full resize-y rounded-xl border border-input bg-white px-3.5 py-3 text-base leading-6 text-slate-900 shadow-sm outline-none transition placeholder:text-slate-400 focus:border-blue-500 focus:ring-2 focus:ring-blue-100 disabled:cursor-not-allowed disabled:opacity-60"
                   />
-                  <Button type="submit" size="icon" disabled={sending || !draft.trim()} aria-label="Nachricht senden">
-                    {sending ? <Loader2 className="size-4 animate-spin" aria-hidden="true" /> : <Send className="size-4" aria-hidden="true" />}
-                  </Button>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="group relative">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant={allowWebSearch ? "secondary" : "outline"}
+                        aria-pressed={allowWebSearch}
+                        aria-describedby={tooltipId}
+                        disabled={sending}
+                        onClick={() => setAllowWebSearch((enabled) => !enabled)}
+                        className={cn(allowWebSearch && "border border-blue-200 bg-blue-100 text-blue-950")}
+                      >
+                        <Globe className="size-4" aria-hidden="true" />
+                        Websuche
+                        <span className="text-xs opacity-80" aria-hidden="true">{allowWebSearch ? "An" : "Aus"}</span>
+                      </Button>
+                      <span
+                        id={tooltipId}
+                        role="tooltip"
+                        className="pointer-events-none invisible absolute bottom-full left-0 z-10 mb-2 w-64 max-w-[75vw] rounded-lg border bg-popover px-3 py-2 text-xs leading-5 text-popover-foreground shadow-sm group-hover:visible group-focus-within:visible"
+                      >
+                        Ergänzt deine Vorlesungsunterlagen durch Webquellen, wenn die Informationen in deinen Unterlagen nicht ausreichen.
+                      </span>
+                    </div>
+                    <div className="ml-auto flex items-center gap-2">
+                      {pending && (
+                        <Button type="button" size="sm" variant="outline" onClick={() => sender.stop()}>
+                          <Square className="size-3.5" aria-hidden="true" />
+                          Empfang beenden
+                        </Button>
+                      )}
+                      <Button type="submit" size="icon" disabled={sending || !draft.trim()} aria-label="Nachricht senden">
+                        {sending ? <Loader2 className="size-4 motion-safe:animate-spin" aria-hidden="true" /> : <Send className="size-4" aria-hidden="true" />}
+                      </Button>
+                    </div>
+                  </div>
                 </form>
                 <p className="mt-2 text-xs text-slate-400">Enter zum Senden · Shift + Enter für eine neue Zeile</p>
               </div>
